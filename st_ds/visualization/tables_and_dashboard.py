@@ -26,6 +26,7 @@ from st_ds.visualization.base import (
     render_notice_figure,
     render_table_figure,
     save_figure,
+    select_display_values,
 )
 from st_ds.visualization.model_plots import ModelPlotContext
 from st_ds.visualization.science_plots import SpatialPlotBundle
@@ -42,7 +43,7 @@ def plot_26_covariate_3d_response_surface(
 ) -> PlotArtifactRecord:
     """Plot 26 (3D #4): 3D Covariate response surface (Moisture % × pH × Predicted/True Carbon)."""
     lang = resolve_lang(config.lang)
-    z_vals = np.where(np.isfinite(ctx.y_true), ctx.y_true, ctx.y_pred)
+    z_vals, value_source = select_display_values(ctx.y_true, ctx.y_pred, lang)
     x_candidates = [
         (pick_text(lang, tr="Volümetrik Nem (%)", en="Volumetric Moisture (%)"), arrays.moisture_pct),
         (pick_text(lang, tr="Toprak pH", en="Soil pH"), arrays.ph),
@@ -53,7 +54,7 @@ def plot_26_covariate_3d_response_surface(
     usable = [
         (lbl, arr)
         for lbl, arr in x_candidates
-        if np.sum(np.isfinite(arr)) >= 6 and float(np.std(arr[np.isfinite(arr)])) > 1e-8
+        if np.sum(np.isfinite(arr) & np.isfinite(z_vals)) >= 6 and float(np.std(arr[np.isfinite(arr)])) > 1e-8
     ]
     if len(usable) < 2:
         return render_notice_figure(
@@ -110,7 +111,7 @@ def plot_26_covariate_3d_response_surface(
         depthshade=False,
         label=pick_text(lang, tr="Ölçümler", en="Samples"),
     )
-    fig.colorbar(sc, ax=ax, shrink=0.62, pad=0.08).set_label(f"{ctx.target_name} (%)")
+    fig.colorbar(sc, ax=ax, shrink=0.62, pad=0.08).set_label(f"{ctx.target_name} (%) — {value_source}")
 
     ax.set_title(
         pick_text(
@@ -284,7 +285,8 @@ def build_and_export_tables(
             tables_dir,
             "03_alt_grup_hata_matrisi",
             "03_subgroup_errors",
-            pick_text(lang, tr="Tablo 03: Saha ve Nem Senaryosuna Göre Alt Grup Hata Dağılımı", en="Table 03: Subgroup Error Distribution by Site & Moisture Scenario"),
+            pick_text(lang, tr="Tablo 03: Saha ve Nem Senaryosuna Göre Alt Grup Hata Dağılımı", en="Table 03: Subgroup Error Distribution by Site & Moisture Scenario")
+            + (f" — {ctx.evaluation_note(lang)}" if ctx.evaluation_basis else ""),
             t3_headers,
             t3_rows,
         )
@@ -335,12 +337,10 @@ def build_and_export_tables(
         cs = rep.carbon_stock or {}
         unc = cs.get("uncertainty") or {}
         pred_val = cm.get(ctx.target_name)
-        if pred_val is None and ctx.target_name in ("soc_pct", "sic_pct", "tc_pct"):
-            pred_val = cm.get("soc_pct")
         pred_str = f"{float(pred_val):.3f}" if pred_val is not None else "-"
         ci_str = (
             f"[{float(ci['lower_pct']):.2f}, {float(ci['upper_pct']):.2f}]"
-            if "lower_pct" in ci and "upper_pct" in ci
+            if ci.get("target") == ctx.target_name and "lower_pct" in ci and "upper_pct" in ci
             else "-"
         )
         if cm.get("sic_pct") is not None or cm.get("tc_pct") is not None:
@@ -493,9 +493,9 @@ def generate_optional_interactive_3d_html(
         Xs = np.where(sd > 1e-12, Xc / np.maximum(sd, 1e-12), 0.0)
         _, _, vt = np.linalg.svd(Xs, full_matrices=False)
         coords = np.dot(Xs, vt[:3].T)
-        cvals = np.where(np.isfinite(ctx.y_true), ctx.y_true, ctx.y_pred)
+        cvals, value_source = select_display_values(ctx.y_true, ctx.y_pred, eff_lang)
         hover = [
-            f"{pick_text(eff_lang, tr='Örnek', en='Sample')}: {sid}<br>{pick_text(eff_lang, tr='Saha', en='Site')}: {site}<br>{ctx.target_name}: {cv:.3f}%"
+            f"{pick_text(eff_lang, tr='Örnek', en='Sample')}: {sid}<br>{pick_text(eff_lang, tr='Saha', en='Site')}: {site}<br>{ctx.target_name} ({value_source}): {cv:.3f}%"
             for sid, site, cv in zip(arrays.sample_ids, arrays.site_ids, cvals)
         ]
         fig_pca = go.Figure(
@@ -540,7 +540,7 @@ def generate_optional_interactive_3d_html(
         )
         fig_kr.update_layout(
             title=pick_text(eff_lang, tr="Etkileşimli 3D Ordinary Kriging Yüzeyi", en="Interactive 3D Ordinary Kriging Surface"),
-            scene={"xaxis_title": "X (m)", "yaxis_title": "Y (m)", "zaxis_title": f"{ctx.target_name} (%)"},
+            scene={"xaxis_title": "X (m)", "yaxis_title": "Y (m)", "zaxis_title": f"{ctx.target_name} (%) {spatial.value_source}"},
             template="plotly_white",
         )
         _write_plotly(
@@ -570,14 +570,18 @@ def render_html_dashboard(
     is_synth = dataset.dataset_source.lower() == "synthetic"
     banner_cls = "banner-synth" if is_synth else "banner-real"
     banner_txt = t("dash_banner_synth" if is_synth else "dash_banner_real", eff_lang)
+    if ctx.evaluation_basis:
+        banner_txt = f"{banner_txt} | {ctx.evaluation_note(eff_lang)}"
 
     best_rmse = "-"
     best_r2 = "-"
     best_model = str(artifact_info.get("model_name", "-"))
     if ctx.best_entry is not None:
         best_model = ctx.best_entry.model_name
-        best_rmse = f"{ctx.best_entry.oof_metrics.rmse:.4f}%"
-        best_r2 = f"{ctx.best_entry.oof_metrics.r2:.3f}" if ctx.best_entry.oof_metrics.r2 is not None else "-"
+    metrics_label, headline = ctx.headline_metrics()
+    if headline is not None:
+        best_rmse = f"{headline.rmse:.4f}%"
+        best_r2 = f"{headline.r2:.3f}" if headline.r2 is not None else "-"
 
     ood_rate_txt = (
         f"%{ctx.ood_batch.ood_rate * 100:.1f}"
@@ -695,7 +699,7 @@ def render_html_dashboard(
       <div class="kpi-card"><div class="kpi-label">{html.escape(pick_text(eff_lang, tr="Toplam Grafik", en="Total Plots"))}</div><div class="kpi-val">{len(plots)} ({sum(1 for p in plots if p.is_3d)} 3D)</div></div>
       <div class="kpi-card"><div class="kpi-label">{html.escape(pick_text(eff_lang, tr="Örnek / Saha", en="Samples / Sites"))}</div><div class="kpi-val">{len(dataset.records)} / {len(dataset.unique_site_ids)}</div></div>
       <div class="kpi-card"><div class="kpi-label">{html.escape(pick_text(eff_lang, tr="Öne Çıkan Model", en="Selected Model"))}</div><div class="kpi-val">{html.escape(best_model)}</div></div>
-      <div class="kpi-card"><div class="kpi-label">OOF RMSE / R²</div><div class="kpi-val">{best_rmse} / {best_r2}</div></div>
+      <div class="kpi-card"><div class="kpi-label">{html.escape(metrics_label)} RMSE / R²</div><div class="kpi-val">{best_rmse} / {best_r2}</div></div>
       <div class="kpi-card"><div class="kpi-label">{html.escape(pick_text(eff_lang, tr="OOD Oranı", en="OOD Rate"))}</div><div class="kpi-val">{ood_rate_txt}</div></div>
       <div class="kpi-card"><div class="kpi-label">{html.escape(pick_text(eff_lang, tr="Analitik Tablolar", en="Analytical Tables"))}</div><div class="kpi-val">{len(tables)} CSV + MD</div></div>
     </div>

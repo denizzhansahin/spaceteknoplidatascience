@@ -16,8 +16,8 @@ import numpy as np
 from st_ds.chemometrics.epo import EPO, EPOConfig, GLSW
 from st_ds.chemometrics.savgol import savgol_derivative
 from st_ds.chemometrics.transforms import snv_transform, to_absorbance, validate_spectral_grid
-from st_ds.domain.errors import CalibrationError, SchemaError
-from st_ds.domain.schemas import Spectrum
+from st_ds.domain.errors import CalibrationError, SchemaError, SpectralQualityError
+from st_ds.domain.schemas import SpectralSignalMode, Spectrum
 from st_ds.io.dataset import SoilDataset
 
 
@@ -39,6 +39,29 @@ class PreprocessConfig:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def interpolate_invalid_bands(spectrum: Spectrum) -> np.ndarray:
+    """Return spectrum values with `valid_mask=False` bands linearly interpolated from valid neighbours.
+
+    Edge bands take the nearest valid value. The reading stored in an invalid band is never used.
+    """
+    vals = np.asarray(spectrum.values, dtype=float)
+    if spectrum.valid_mask is None:
+        return vals
+    mask = np.asarray(spectrum.valid_mask, dtype=bool)
+    if np.all(mask):
+        return vals
+    if int(np.sum(mask)) < 2:
+        raise SpectralQualityError(
+            "Spectrum has fewer than 2 valid bands; invalid bands cannot be interpolated.",
+            details={"n_valid_bands": int(np.sum(mask)), "n_bands": int(mask.size)},
+        )
+    wl = np.asarray(spectrum.wavelength_grid_nm, dtype=float)
+    rows = np.atleast_2d(vals).copy()
+    for row in rows:
+        row[~mask] = np.interp(wl[~mask], wl[mask], row[mask])
+    return rows[0] if vals.ndim == 1 else rows
 
 
 class ChemometricPipeline:
@@ -167,10 +190,29 @@ class ChemometricPipeline:
 
         ordered_ids = sorted(wet_by_id.keys())
         wl = wet_by_id[ordered_ids[0]].spectrum.wavelength_grid_nm
-        X_wet = np.vstack([wet_by_id[sid].spectrum.values for sid in ordered_ids])
-        X_dry = np.vstack([dry_by_id[sid].spectrum.values for sid in ordered_ids])
+        X_wet = np.vstack([self.spectrum_input_values(wet_by_id[sid].spectrum) for sid in ordered_ids])
+        X_dry = np.vstack([self.spectrum_input_values(dry_by_id[sid].spectrum) for sid in ordered_ids])
         cal_hash = f"{wet_dataset.compute_sha256()[:12]}_{dry_dataset.compute_sha256()[:12]}"
         return self.fit(wl, X_wet=X_wet, X_dry=X_dry, calibration_dataset_hash=cal_hash)
+
+    def spectrum_input_values(self, spectrum: Spectrum) -> np.ndarray:
+        """Return values in the signal domain this pipeline expects, honouring `mode` and `valid_mask`.
+
+        With `use_absorbance=True` the pipeline expects reflectance: absorbance spectra are mapped
+        back via R = 10^-A so that the log transform is not applied twice, and un-normalized
+        detector counts are refused.
+        """
+        vals = interpolate_invalid_bands(spectrum)
+        if not self.config.use_absorbance or spectrum.mode == SpectralSignalMode.REFLECTANCE:
+            return vals
+        if spectrum.mode == SpectralSignalMode.ABSORBANCE:
+            return np.power(10.0, -vals)
+        raise SpectralQualityError(
+            f"Spectral mode '{spectrum.mode.value}' cannot be converted to absorbance; "
+            "this pipeline requires reflectance or absorbance input.",
+            details={"mode": spectrum.mode.value},
+            remediation="Apply dark/white reference calibration first, or use PreprocessConfig(use_absorbance=False).",
+        )
 
     def transform_array(
         self,
@@ -205,10 +247,10 @@ class ChemometricPipeline:
 
     def transform_spectrum(self, spectrum: Spectrum) -> np.ndarray:
         """Transform a single Spectrum object into a clean 1D/2D feature array."""
-        return self.transform_array(spectrum.values, spectrum.wavelength_grid_nm)
+        return self.transform_array(self.spectrum_input_values(spectrum), spectrum.wavelength_grid_nm)
 
     def transform_dataset(self, dataset: SoilDataset) -> np.ndarray:
         """Transform all 1D spectra in a SoilDataset into a clean 2D matrix (N, P)."""
-        X = np.vstack([r.spectrum.values for r in dataset.records])
+        X = np.vstack([self.spectrum_input_values(r.spectrum) for r in dataset.records])
         wl = dataset.records[0].spectrum.wavelength_grid_nm
         return self.transform_array(X, wl)

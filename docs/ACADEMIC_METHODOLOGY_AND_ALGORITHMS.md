@@ -194,9 +194,11 @@ Burada varsayılan fiziksel ağırlıklar ($\lambda_{\mathrm{SOC}}=1.0, \lambda_
 
 Tek başına sinir ağı varyans başlığı ($\sqrt{\hat{\sigma}^2}$), saha verisinde sistematik olarak aşırı iyimser aralıklar üretebilir (`Risk 5`). Bu nedenle STDS, **iki bileşenli belirsizliği** (*aleatoric* = veri içi/sensör gürültüsü; *epistemic* = önyükleme/katman topluluğu standart sapması) raporlar ve grup dışı kalibrasyon artıkları ($r_i$) üzerinden **Normalize Split Conformal Prediction** uygular:
 
-$$r_i = \frac{|y_i - \hat{y}_i|}{\max(\hat{\sigma}_i,\, s_{\min})}, \qquad q_{1-\alpha} = \operatorname{Quantile}\!\left(\{r_1, \dots, r_n\},\; \frac{\lceil (n+1)(1-\alpha)\rceil}{n}\right)$$
+$$r_i = \frac{|y_i - \hat{y}_i|}{\max(\hat{\sigma}_i,\, s_{\min})}, \qquad q_{1-\alpha} = r_{(k)}, \quad k = \lceil (n+1)(1-\alpha)\rceil$$
 
-Yeni bir $x^*$ örneği için elde edilen $[\max(0, \hat{y}(x^*) - q_{1-\alpha}\hat{\sigma}(x^*)),\; \hat{y}(x^*) + q_{1-\alpha}\hat{\sigma}(x^*)]$ aralığı, sonlu örneklem altında en az $1 - \alpha$ (`CI90` için `%90`) marjinal kapsama garantisi sağlar.
+Burada $r_{(k)}$ küçükten büyüğe $k$'inci artıktır. $k > n$ ise (ör. $\alpha=0.10$ için $n<9$) istenen düzey garanti edilemez: en büyük artık kullanılır ve raporda ulaşılabilen kapsam $n/(n+1)$ yazılır.
+
+Yeni bir $x^*$ örneği için elde edilen $[\max(0, \hat{y}(x^*) - q_{1-\alpha}\hat{\sigma}(x^*)),\; \hat{y}(x^*) + q_{1-\alpha}\hat{\sigma}(x^*)]$ aralığı, kalibrasyon ve yeni örnekler değiştirilebilir (*exchangeable*) olduğunda ve $k \le n$ iken en az $1 - \alpha$ (`CI90` için `%90`) marjinal kapsama sağlar. Yeni bir saha eğitim sahalarından farklıysa bu koşul bozulur ve gerçek kapsam daha düşük olabilir.
 
 ### 5.2 Alan Dışı (Out-of-Domain — OOD) Kapısı
 

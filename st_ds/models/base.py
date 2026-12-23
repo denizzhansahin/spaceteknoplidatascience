@@ -6,6 +6,7 @@ All baseline and neural models inherit from `BaseSoilRegressor` and adhere to
 
 from __future__ import annotations
 
+import inspect
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
@@ -29,6 +30,14 @@ class ModelPrediction:
     class_probs: np.ndarray | None = None
     clipped_negative_count: int = 0
     diagnostics: dict[str, Any] = field(default_factory=dict)
+
+
+def fit_with_optional_groups(model: Any, X: np.ndarray, y: np.ndarray, groups: np.ndarray) -> None:
+    """Call `model.fit`, passing `groups` only when the model accepts it, so real TypeErrors stay visible."""
+    if "groups" in inspect.signature(model.fit).parameters:
+        model.fit(X, y, groups=groups)
+    else:
+        model.fit(X, y)
 
 
 def validate_xy_arrays(

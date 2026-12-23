@@ -17,9 +17,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.figure import Figure
 
+from st_ds.chemometrics.pipeline import interpolate_invalid_bands
 from st_ds.config import get_runtime_config, resolve_lang
 from st_ds.domain.schemas import Measurement
-from st_ds.i18n import t
+from st_ds.i18n import pick_text, t
 from st_ds.io.dataset import SoilDataset
 
 # Colorblind-safe Okabe-Ito inspired scientific palette
@@ -196,7 +197,7 @@ def extract_dataset_arrays(dataset: SoilDataset) -> DatasetArrays:
         raise ValueError("Cannot visualize an empty SoilDataset.")
 
     wavelengths = np.asarray(recs[0].spectrum.wavelength_grid_nm, dtype=np.float64)
-    spectra = np.vstack([np.asarray(r.spectrum.values, dtype=np.float64) for r in recs])
+    spectra = np.vstack([interpolate_invalid_bands(r.spectrum) for r in recs])
 
     def _opt_float(val: float | None) -> float:
         return float(val) if val is not None and math.isfinite(float(val)) else np.nan
@@ -272,6 +273,21 @@ def extract_dataset_arrays(dataset: SoilDataset) -> DatasetArrays:
     )
 
 
+def select_display_values(
+    y_true: np.ndarray,
+    y_pred: np.ndarray,
+    lang: str | None = None,
+) -> tuple[np.ndarray, str]:
+    """Pick one value source for maps and 3D plots so laboratory and predicted values are never mixed.
+
+    Laboratory values are used when they cover at least half of the samples, model predictions otherwise.
+    """
+    n_true = int(np.sum(np.isfinite(y_true)))
+    if n_true > 0 and 2 * n_true >= y_true.size:
+        return y_true, pick_text(lang, tr="laboratuvar", en="laboratory")
+    return y_pred, pick_text(lang, tr="model tahmini", en="model prediction")
+
+
 def add_dataset_badge(
     fig: Figure,
     dataset_source: str,
@@ -281,8 +297,15 @@ def add_dataset_badge(
 ) -> None:
     """Stamp provenance footer showing synthetic vs field/lab status and optional subtitle."""
     is_synth = str(dataset_source).lower() == "synthetic"
-    badge_text = t("badge_synthetic" if is_synth else "badge_real", lang)
-    badge_color = "#B7791F" if is_synth else "#276749"
+    is_unknown = str(dataset_source).lower() in ("", "none", "unknown")
+    badge_text = t(
+        "badge_synthetic" if is_synth
+        else "badge_unknown" if is_unknown
+        else "badge_device" if str(dataset_source).lower() == "real_device"
+        else "badge_real",
+        lang,
+    )
+    badge_color = "#B7791F" if (is_synth or is_unknown) else "#276749"
     footer = f"{badge_text}   |   {subtitle}" if subtitle else badge_text
     fig.text(
         0.01,

@@ -282,6 +282,8 @@ class OutOfDomainDetector:
                         out_covs.append(cname)
                 if meas.instrument_profile_id not in env.seen_instrument_profiles:
                     unseen_cats.append(f"instrument_profile_id:{meas.instrument_profile_id}")
+                if env.seen_moisture_scenarios and meas.moisture_scenario not in env.seen_moisture_scenarios:
+                    unseen_cats.append(f"moisture_scenario:{meas.moisture_scenario}")
                 if (
                     meas.soil_texture_class
                     and env.seen_texture_classes

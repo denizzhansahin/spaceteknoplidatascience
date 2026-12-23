@@ -85,7 +85,7 @@ Sistemi tek tek kod yazmadan uçtan uca anlamak ve kendi verilerinizle hemen son
 | Betik | Ne Yapar? | Çıktı Klasörü & Üretilen Dosya Türleri |
 | --- | --- | --- |
 | **`bash scripts/01_generate_synthetic_data.sh`** | Gerçekçi sentetik toprak spektrumu (`JSON` + `CSV` + `.meta.json`), eşleşmiş **Islak/Kuru EPO çiftleri**, kalite profili üretir ve doğrular | `runs/<TS>_synthetic_data/` (`*.json`, `*.csv`, `data_profile.json`, `validation_report.json`) |
-| **`bash scripts/02_train_and_evaluate.sh [veri]`** | Veri doğrulama → `fit-epo` → `evaluate` (CV) → `train` (imzalı `.safetensors`) → `artifact inspect` + **Eğitim Özet PDF'i** | `runs/<TS>_train_eval/` (`artifact_bundle/`, `03_cv_benchmark.json`, `04_training_summary.pdf`) |
+| **`bash scripts/02_train_and_evaluate.sh [veri]`** | Veri doğrulama → `fit-epo` → `evaluate` (CV) → `train` (SHA-256 özetli `.safetensors`) → `artifact inspect` + **Eğitim Özet PDF'i** | `runs/<TS>_train_eval/` (`artifact_bundle/`, `03_cv_benchmark.json`, `04_training_summary.pdf`) |
 | **`bash scripts/03_run_full_pipeline.sh [veri]`** | Girdi → İşleme → Tahmin & XAI → Raporlama → Görselleştirme aşamalarının tamamını çalıştırıp **TÜM PNG'li Ana PDF** üretir | `runs/<TS>_full_run/` (**`00_STDS_FULL_ANALYSIS_REPORT.pdf`**, **`04_predictions_report.pdf`**, 26 PNG, 5 CSV/MD, 3D HTML, `index.html`) |
 
 ---

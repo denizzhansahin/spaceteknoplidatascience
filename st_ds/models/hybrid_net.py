@@ -224,6 +224,9 @@ class STSoilHybridNetRegressor(BaseSoilRegressor):
         self.config_: HybridNetConfig | None = None
         self.training_history_: list[dict[str, float]] = []
 
+    # Class-head outputs are meaningless until the head has seen labels; older bundles never trained it.
+    class_head_trained_: bool = False
+
     def _split_fused(self, X: np.ndarray) -> tuple[np.ndarray, np.ndarray | None]:
         n_total = X.shape[1]
         n_spec = self.n_spectral_features if self.n_spectral_features is not None else n_total
@@ -380,6 +383,7 @@ class STSoilHybridNetRegressor(BaseSoilRegressor):
             m_cls = torch.tensor(cls_valid, dtype=torch.bool) if t_cls is not None else None
         else:
             t_cls, m_cls = None, None
+        self.class_head_trained_ = t_cls is not None
 
         t_X_spec = torch.tensor(X_spec, dtype=torch.float32)
         t_X_cov = torch.tensor(X_cov, dtype=torch.float32) if X_cov is not None else None

@@ -44,7 +44,8 @@ ACTIVE_LANG="$("$RESOLVED_PYTHON" -c "import json; print(json.loads('''$SETTINGS
 RUNS_BASE="${STDS_RUNS_DIR:-$("$RESOLVED_PYTHON" -c "import json; print(json.loads('''$SETTINGS_JSON''')['runs_dir'])")}"
 
 TIMESTAMP="$(date '+%Y%m%d_%H%M%S')"
-RUN_DIR="$REPO_ROOT/$RUNS_BASE/${TIMESTAMP}_train_eval"
+[[ "$RUNS_BASE" = /* ]] || RUNS_BASE="$REPO_ROOT/$RUNS_BASE"
+RUN_DIR="$RUNS_BASE/${TIMESTAMP}_train_eval"
 TARGET="${TARGET:-soc_pct}"
 MODEL="${MODEL:-auto}"
 FOLDS="${FOLDS:-3}"

@@ -24,6 +24,30 @@ MESSAGES: dict[str, dict[LangCode, str]] = {
         "tr": "VERİ KAYNAĞI: GERÇEK SAHA / LABORATUVAR ÖLÇÜMÜ",
         "en": "DATA SOURCE: REAL FIELD / LABORATORY MEASUREMENT",
     },
+    "badge_device": {
+        "tr": "VERİ KAYNAĞI: SAHA CİHAZI ÖLÇÜMÜ (laboratuvar verisi değildir)",
+        "en": "DATA SOURCE: FIELD DEVICE MEASUREMENT (not laboratory data)",
+    },
+    "badge_unknown": {
+        "tr": "VERİ KAYNAĞI: BİLİNMİYOR (kaynak kayıtlı değil)",
+        "en": "DATA SOURCE: UNKNOWN (not recorded)",
+    },
+    "eval_oof": {
+        "tr": "Değerlendirme: çapraz doğrulama (OOF); aralıklar aynı noktalarda kalibre edildi",
+        "en": "Evaluation: cross-validated (OOF); intervals calibrated on the same points",
+    },
+    "eval_external": {
+        "tr": "Değerlendirme: dış veri (eğitim verisiyle örtüşme bulunmadı)",
+        "en": "Evaluation: external data (no overlap with training data found)",
+    },
+    "eval_in_sample": {
+        "tr": "UYARI: EĞİTİM VERİSİ — performans değildir; güven aralığı gösterilmez",
+        "en": "WARNING: TRAINING DATA — not a performance estimate; intervals not shown",
+    },
+    "eval_unavailable": {
+        "tr": "Model bu hedefi tahmin etmiyor — veri yok",
+        "en": "Model does not predict this target — no data",
+    },
     "dash_banner_synth": {
         "tr": "SENTETİK VERİ DOĞRULAMA ÇIKTISI — Yalnızca yazılım ve matematik doğrulama içindir; saha kalibrasyonu yerine geçmez!",
         "en": "SYNTHETIC DATA VERIFICATION OUTPUT — For software and mathematical verification only; NOT field calibration performance!",

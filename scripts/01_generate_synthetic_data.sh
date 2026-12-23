@@ -44,7 +44,8 @@ ACTIVE_LANG="$("$RESOLVED_PYTHON" -c "import json; print(json.loads('''$SETTINGS
 RUNS_BASE="${STDS_RUNS_DIR:-$("$RESOLVED_PYTHON" -c "import json; print(json.loads('''$SETTINGS_JSON''')['runs_dir'])")}"
 
 TIMESTAMP="$(date '+%Y%m%d_%H%M%S')"
-OUT_DIR="${1:-$REPO_ROOT/$RUNS_BASE/${TIMESTAMP}_synthetic_data}"
+[[ "$RUNS_BASE" = /* ]] || RUNS_BASE="$REPO_ROOT/$RUNS_BASE"
+OUT_DIR="${1:-$RUNS_BASE/${TIMESTAMP}_synthetic_data}"
 N_SAMPLES="${N_SAMPLES:-80}"
 N_SITES="${N_SITES:-8}"
 N_PAIRS="${N_PAIRS:-20}"

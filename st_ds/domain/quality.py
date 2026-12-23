@@ -41,7 +41,7 @@ class QualityMetadata:
     """Quality metadata accompanying a measurement or prediction report."""
 
     status: QualityStatus = QualityStatus.OK
-    quality_score: float = 1.0
+    quality_score: float | None = None  # None: no score was measured
     flags: list[QualityFlag] = field(default_factory=list)
     rejected_bands: list[str] = field(default_factory=list)
     rejected_shots_count: int = 0
@@ -57,7 +57,7 @@ class QualityMetadata:
     def to_dict(self) -> dict[str, Any]:
         return {
             "status": self.status.value,
-            "quality_score": float(self.quality_score),
+            "quality_score": None if self.quality_score is None else float(self.quality_score),
             "flags": [f.value for f in self.flags],
             "rejected_bands": list(self.rejected_bands),
             "rejected_shots_count": int(self.rejected_shots_count),

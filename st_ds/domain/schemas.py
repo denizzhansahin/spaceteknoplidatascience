@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Literal
 
@@ -547,7 +548,14 @@ class SoilReference:
         }
 
 
-DatasetSourceType = Literal["real_lab", "synthetic"]
+# real_device: spectrum measured by a field device; it says nothing about laboratory analysis.
+DatasetSourceType = Literal["real_lab", "synthetic", "real_device"]
+DATASET_SOURCES: tuple[str, ...] = ("real_lab", "synthetic", "real_device")
+def utc_now_iso() -> str:
+    """Return the current UTC time as an ISO-8601 string with second precision."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 MoistureScenarioType = Literal["dry", "wet", "field_moist"]
 
 
@@ -580,9 +588,9 @@ class Measurement:
             if not val or not isinstance(val, str) or not val.strip():
                 raise SchemaError(f"Measurement.{field_name} cannot be empty.")
 
-        if self.dataset_source not in ("real_lab", "synthetic"):
+        if self.dataset_source not in DATASET_SOURCES:
             raise SchemaError(
-                f"Invalid dataset_source '{self.dataset_source}'. Must be 'real_lab' or 'synthetic'."
+                f"Invalid dataset_source '{self.dataset_source}'. Must be one of {DATASET_SOURCES}."
             )
 
         if self.instrument_profile_id in BUILTIN_PROFILES:
@@ -664,7 +672,7 @@ class PredictionReport:
 
     def to_json(self, *, indent: int = 2) -> str:
         try:
-            return json.dumps(self.to_dict(), indent=indent, ensure_ascii=False)
+            return json.dumps(self.to_dict(), indent=indent, ensure_ascii=False, allow_nan=False)
         except (TypeError, ValueError) as exc:
             raise ReportSerializationError(
                 f"Failed to serialize PredictionReport to JSON: {exc}",
@@ -724,7 +732,7 @@ class ArtifactMetadata:
     artifact_sha256: str = ""
     code_commit: str = "uncommitted"
     seed: int = 42
-    created_utc: str = "2026-11-12T00:00:00Z"
+    created_utc: str = field(default_factory=utc_now_iso)
 
     def __post_init__(self) -> None:
         for req in ("artifact_id", "semantic_version", "instrument_profile_id", "calibration_id", "pipeline_version"):

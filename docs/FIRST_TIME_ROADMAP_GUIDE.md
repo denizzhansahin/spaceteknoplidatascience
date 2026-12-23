@@ -66,10 +66,11 @@ Kendi toprak örneklerinizi sisteme sokmadan önce aşağıdaki **fiziksel birim
 | Alan / Kolon Adı | Zorunlu mu? | Beklenen Birim ve Format | Açıklama |
 | --- | --- | --- | --- |
 | `sample_id` | Evet | Metin (ör. `"TR_ANK_001"`) | Her ölçüm için benzersiz kimlik |
-| `site_id` | Eğitim için çok önerilir | Metin (ör. `"ankara_polatli"`) | Saha/tarla grubu; çapraz doğrulamada veri sızıntısını önler |
+| `site_id` | Evet (boş bırakılamaz) | Metin (ör. `"ankara_polatli"`) | Saha/tarla grubu; çapraz doğrulamada veri sızıntısını önler |
 | `instrument_profile_id` | Evet | Metin (ör. `"visnir_24ch_v1"`) | Spektrometre dalga boyu ızgarası kimliği |
 | **Spektral Bantlar** | Evet | Yansıma/şiddet (sayısal dizi) | JSON'da `spectrum.values`; CSV'de `wl_350.00nm`, `wl_360.00nm` ... |
 | `soc_pct` | Eğitimde Evet, Tahminde Hayır | `%` (kuru madde bazında `>= 0`) | Toprak Organik Karbonu |
+| `soc_method` | Eğitim doğrulamasında (`--for-training`) Evet | Metin | Laboratuvarda gerçekten kullanılan yöntem; boşsa uydurulmaz, doğrulama hata verir |
 | `sic_pct` | Opsiyonel | `%` (kuru madde bazında `>= 0`) | Toprak İnorganik Karbonu |
 | `tc_pct` | Opsiyonel | `%` (`TC ≈ SOC + SIC`) | Toplam Karbon |
 | `ph` | Opsiyonel | `0 – 14` pH birimi | Toprak pH değeri |
@@ -77,7 +78,7 @@ Kendi toprak örneklerinizi sisteme sokmadan önce aşağıdaki **fiziksel birim
 | `temperature_c` | Opsiyonel | `°C` | Sensör/toprak sıcaklığı |
 | `ec_ds_m` | Opsiyonel | `dS/m` | Elektriksel iletkenlik |
 | `bulk_density_g_cm3` | Stok için **Zorunlu** | `g/cm³` (`0.1 – 2.65`) | Eksikse stok hesabı yapılmaz (`INSUFFICIENT_DATA`) |
-| `coarse_fragments_fraction` | Opsiyonel | `0.0 – 0.99` oran | Taş/çakıl oranı (varsayılan `0.0`) |
+| `coarse_fragments_fraction` | Opsiyonel | `0.0 – 0.99` oran | Taş/çakıl oranı (eksikse `0.0` varsayılır ve stok sonucuna not düşülür) |
 | `depth_top_cm`, `depth_bottom_cm` | Stok için Evet | `cm` (varsayılan `0 - 30 cm`) | Örneklenen toprak derinlik aralığı |
 | `lat`, `lon` | Kriging haritası için Evet | Ondalık derece (`EPSG:4326`) | Enlem (`[-90, 90]`) ve Boylam (`[-180, 180]`) |
 | `moisture_scenario` | Opsiyonel | `"dry"`, `"wet"`, `"field"` vb. | Alt grup hata analizi için nem sınıfı |

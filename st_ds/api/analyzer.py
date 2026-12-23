@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 import numpy as np
+from scipy.stats import norm
 
 from st_ds import SCHEMA_VERSION, __version__
 from st_ds.api.versioning import LEGACY_WRAPPER_DEPRECATION_NOTICE, PUBLIC_API_VERSION
@@ -35,6 +36,17 @@ from st_ds.models.hybrid_net import STSoilHybridNetRegressor
 from st_ds.signal.qc import evaluate_signal_qc
 from st_ds.xai.engine import SoilXAIEngine, XAIExplanationReport
 from st_ds.xai.hsic import compute_feature_hsic_ranking
+
+
+# Ascending severity; the report keeps the worst status among all contributing checks.
+_STATUS_SEVERITY: tuple[QualityStatus, ...] = (
+    QualityStatus.OK,
+    QualityStatus.WARNING,
+    QualityStatus.INSUFFICIENT_DATA,
+    QualityStatus.OUT_OF_DOMAIN,
+    QualityStatus.NOT_VALID_FOR_REPORTING,
+    QualityStatus.REJECTED,
+)
 
 
 @dataclass(frozen=True)
@@ -87,7 +99,7 @@ class BatchPredictionResult:
 
     def to_json(self, *, indent: int = 2) -> str:
         try:
-            return json.dumps(self.to_dict(), indent=indent, ensure_ascii=False)
+            return json.dumps(self.to_dict(), indent=indent, ensure_ascii=False, allow_nan=False)
         except (TypeError, ValueError) as exc:
             raise ReportSerializationError(
                 f"Failed to serialize BatchPredictionResult to JSON: {exc}",
@@ -302,7 +314,7 @@ class STSoilAnalyzer:
                 if (has_soc_pred and has_sic_pred and has_tc_pred and struct.closure_residual_pct is not None)
                 else None
             )
-            if struct.class_probs is not None:
+            if struct.class_probs is not None and model.class_head_trained_:
                 hybrid_class_probs = [float(p) for p in struct.class_probs[0].tolist()]
             if primary_target == "sic_pct" and sic_pct is not None:
                 primary_mean = sic_pct
@@ -391,7 +403,9 @@ class STSoilAnalyzer:
             }
         else:
             eff_alpha = 0.10 if alpha is None else float(alpha)
-            ci_hw = 1.64485 * primary_std
+            if not 0.0 < eff_alpha < 1.0:
+                raise SchemaError(f"alpha must lie strictly in (0, 1), got {eff_alpha}.")
+            ci_hw = float(norm.ppf(1.0 - eff_alpha / 2.0)) * primary_std
             ci_block = {
                 "target": primary_target,
                 "lower_pct": float(max(0.0, primary_mean - ci_hw)),
@@ -444,7 +458,7 @@ class STSoilAnalyzer:
                 depth_top=measurement.depth_interval.top_cm,
                 depth_bottom=measurement.depth_interval.bottom_cm,
                 depth_unit="cm",
-                coarse_fraction=measurement.covariates.coarse_fragments_fraction or 0.0,
+                coarse_fraction=measurement.covariates.coarse_fragments_fraction,
                 coarse_unit="fraction",
                 carbon_std=stock_carbon_std,
                 bulk_density_std=measurement.covariates.bulk_density_uncertainty_g_cm3,
@@ -488,12 +502,10 @@ class STSoilAnalyzer:
         }
 
         # Stage 6: Provisional Soil Classification (OD-005; soil carbon targets only)
-        if not is_custom_target and (has_soc_pred or sic_pct is not None):
-            cls_res = classify_soil_provisional(
-                soc=soc_pct if has_soc_pred else 0.0,
-                sic=sic_pct or 0.0,
-                unit="pct",
-            )
+        # SOC < 2 % classes also depend on SIC: without a SIC prediction no class is reported.
+        classifiable = has_soc_pred and (sic_pct is not None or soc_pct >= 2.0)
+        if not is_custom_target and classifiable:
+            cls_res = classify_soil_provisional(soc=soc_pct, sic=sic_pct, unit="pct")
             classification_block: dict[str, Any] | None = cls_res.to_dict()
             if hybrid_class_probs is not None:
                 classification_block["probabilities"] = hybrid_class_probs
@@ -529,6 +541,17 @@ class STSoilAnalyzer:
                 for fl in all_flags
                 if fl not in (QualityFlag.CARBONATE_BAND_UNAVAILABLE, QualityFlag.MISSING_BULK_DENSITY)
             ]
+        n_invalid_bands = int(np.sum(~np.asarray(measurement.spectrum.valid_mask, dtype=bool)))
+        if n_invalid_bands:
+            if QualityFlag.INTERPOLATED_BANDS not in all_flags:
+                all_flags.append(QualityFlag.INTERPOLATED_BANDS)
+            all_notes.append(f"{n_invalid_bands} invalid band(s) were interpolated from valid neighbours.")
+        if model._training_dataset_source == "synthetic":
+            if QualityFlag.SYNTHETIC_DATA_SOURCE not in all_flags:
+                all_flags.append(QualityFlag.SYNTHETIC_DATA_SOURCE)
+            all_notes.append("Model was trained on synthetic data; the prediction is not field evidence.")
+        if not is_custom_target and has_soc_pred and not classifiable:
+            all_notes.append("Soil class not reported: SOC < 2 % requires a SIC prediction.")
         missing_covs = dict(fused.missing_reasons[0]) if fused.missing_reasons else {}
         if missing_covs:
             for reason in missing_covs.values():
@@ -560,6 +583,7 @@ class STSoilAnalyzer:
             overall_status = QualityStatus.WARNING
         else:
             overall_status = QualityStatus.OK
+        overall_status = max(overall_status, measurement.quality.status, key=_STATUS_SEVERITY.index)
 
         q_score = float(qc_report.qc_score)
         if ood_assessment is not None:

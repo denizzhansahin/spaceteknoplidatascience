@@ -11,6 +11,7 @@ import argparse
 import json
 import sys
 import traceback
+import warnings
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -27,17 +28,20 @@ from st_ds.domain.schemas import ArtifactMetadata, Measurement
 from st_ds.features.fusion import FeatureFusionConfig, FeatureFusionPipeline
 from st_ds.io.dataset import (
     SoilDataset,
+    collect_reference_methods,
     load_dataset_csv,
     load_dataset_json,
     measurement_from_dict,
 )
 from st_ds.io.validator import DataValidator
+from st_ds.models.base import fit_with_optional_groups
 from st_ds.models.hybrid_net import STSoilHybridNetRegressor
 from st_ds.reporting import generate_prediction_pdf_report
 from st_ds.training.splits import GroupedSplitBuilder
 from st_ds.training.trainer import (
     STSoilTrainer,
     TrainerConfig,
+    _extract_optional_target,
     _extract_target_vector,
     _fit_fold_chemometrics,
 )
@@ -106,7 +110,10 @@ def _load_measurements_for_predict(
 
 
 def _emit_json(payload: dict[str, Any], output_path: str | None = None) -> None:
-    text = json.dumps(payload, indent=2, ensure_ascii=False)
+    try:
+        text = json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False)
+    except ValueError as exc:
+        raise ReportSerializationError(f"Output contains NaN or infinite values: {exc}") from exc
     if output_path:
         out = Path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -266,17 +273,20 @@ def _cmd_train(args: argparse.Namespace) -> int:
     y_fit: np.ndarray = y_all
 
     all_carbon_targets = ("soc_pct", "sic_pct", "tc_pct")
+    dropped_targets: dict[str, str] = {}
     if getattr(args, "multi_target", False):
         # Include all carbon fractions whose labels are completely finite in the training dataset
         candidate_cols: list[tuple[str, np.ndarray]] = []
         ordered_names = [args.target] + [t for t in all_carbon_targets if t != args.target]
         for tname in ordered_names:
-            try:
-                vec = _extract_target_vector(ds.records, tname)
-                if np.all(np.isfinite(vec)):
-                    candidate_cols.append((tname, vec))
-            except Exception:
-                continue
+            vec = _extract_optional_target(ds.records, tname)
+            n_missing = int(np.sum(~np.isfinite(vec)))
+            if n_missing == 0:
+                candidate_cols.append((tname, vec))
+            else:
+                dropped_targets[tname] = f"{n_missing} of {len(ds.records)} records have no label"
+        if dropped_targets:
+            warnings.warn(f"--multi-target skipped targets with missing labels: {dropped_targets}", UserWarning, stacklevel=2)
         if len(candidate_cols) >= 2:
             final_target_names = tuple(name for name, _ in candidate_cols)
             y_fit = np.column_stack([vec for _, vec in candidate_cols])
@@ -312,10 +322,7 @@ def _cmd_train(args: argparse.Namespace) -> int:
             tc=tc_vals,
         )
     elif hasattr(final_model, "fit"):
-        try:
-            final_model.fit(fused.X_fused, y_fit, groups=tr_groups)  # type: ignore[call-arg]
-        except TypeError:
-            final_model.fit(fused.X_fused, y_fit)
+        fit_with_optional_groups(final_model, fused.X_fused, y_fit, tr_groups)
 
     conformal = None
     if len(ds.records) >= 5 and chosen_entry.oof_predictions.size == len(ds.records):
@@ -359,6 +366,7 @@ def _cmd_train(args: argparse.Namespace) -> int:
         background_features=fused.X_fused,
         background_targets=y_all,
         target_schema=trainer_cfg.target_schema,
+        reference_methods=collect_reference_methods(ds.records),
     )
 
     inspected = inspect_artifact(out_dir)
@@ -368,6 +376,8 @@ def _cmd_train(args: argparse.Namespace) -> int:
         "selected_model": chosen_key,
         "target": args.target,
         "target_names": list(final_target_names),
+        "dropped_targets": dropped_targets,
+        "dataset_source": ds.dataset_source,
         "suppression_mode": pre_cfg.suppression_mode,
         "multi_target": len(final_target_names) > 1,
         "bundle_sha256": inspected["bundle_sha256"],

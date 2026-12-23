@@ -64,6 +64,15 @@ def resolve_torch_network(model: Any) -> STSoilHybridNet | None:
     return None
 
 
+# Tree ensembles are piecewise constant: infinitesimal steps never cross a split threshold.
+PIECEWISE_CONSTANT_STEP = 0.5
+
+
+def is_piecewise_constant(model: Any) -> bool:
+    """Return True for models whose exact gradient is zero almost everywhere (tree ensembles)."""
+    return getattr(model, "model_family", None) == "tree_ensemble"
+
+
 def eval_scalar_predictions(
     predict_or_model: RegressorProtocol | Callable[[np.ndarray], np.ndarray] | STSoilHybridNet,
     X: np.ndarray,
@@ -123,11 +132,8 @@ def _torch_input_gradients(
     target_name: str,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compute exact autograd gradients df/dx for a batch (N, D) on `STSoilHybridNet`."""
-    head_key = TARGET_TO_HYBRID_HEAD.get(target_name)
-    if head_key is None:
-        raise SchemaError(
-            f"Unsupported hybrid net target_name '{target_name}'. Expected one of {list(TARGET_TO_HYBRID_HEAD)}."
-        )
+    # Custom targets are trained on the primary (SOC) head, as in `eval_scalar_predictions`.
+    head_key = TARGET_TO_HYBRID_HEAD.get(target_name, "soc_mean")
     n_spec = net.config.n_spectral_features
     n_cov = net.config.n_covariate_features
     if X.shape[1] != n_spec + n_cov:
@@ -160,7 +166,7 @@ def _finite_diff_gradients(
 ) -> np.ndarray:
     """Compute central finite-difference gradient vector for a single sample `x` of shape (D,)."""
     d = x.size
-    steps = eps * np.maximum(scales, 1.0)
+    steps = PIECEWISE_CONSTANT_STEP * scales if is_piecewise_constant(predict_or_model) else eps * np.maximum(scales, 1.0)
     X_pert = np.repeat(x[None, :], 2 * d, axis=0)
     idx = np.arange(d)
     X_pert[2 * idx, idx] += steps
@@ -237,7 +243,7 @@ def local_sensitivity(
                 target_index=target_index,
             )[0]
         )
-        method = "central_difference"
+        method = "wide_step_difference" if is_piecewise_constant(predict_or_model) else "central_difference"
 
     norm_sens = scales * np.abs(grads)
     return SensitivityResult(
@@ -299,7 +305,11 @@ def integrated_gradients(
                 for k in range(n_steps)
             ]
         )
-        method = "integrated_gradients_central_difference"
+        method = (
+            "integrated_gradients_wide_step_difference"
+            if is_piecewise_constant(predict_or_model)
+            else "integrated_gradients_central_difference"
+        )
 
     avg_grad = np.dot(weights, path_grads)
     ig = diff * avg_grad

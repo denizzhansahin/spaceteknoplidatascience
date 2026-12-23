@@ -20,8 +20,9 @@ from st_ds.domain.errors import ArtifactCompatibilityError, SchemaError
 from st_ds.domain.instrument import get_builtin_profile
 from st_ds.domain.schemas import ArtifactMetadata, Measurement
 from st_ds.features.fusion import FeatureFusionPipeline
-from st_ds.io.dataset import SoilDataset
+from st_ds.io.dataset import SoilDataset, collect_reference_methods
 from st_ds.io.synthetic import SyntheticConfig, SyntheticGeneratorV2
+from st_ds.models.base import fit_with_optional_groups
 from st_ds.models.hybrid_net import STSoilHybridNetRegressor
 from st_ds.training.metrics import compute_regression_metrics
 from st_ds.training.splits import GroupedSplitBuilder
@@ -126,10 +127,7 @@ def _train_and_export_bundle(
     if isinstance(final_model, STSoilHybridNetRegressor):
         final_model.fit_multitask(fused.X_spectral, fused.X_covariates, soc=y_all)
     else:
-        try:
-            final_model.fit(fused.X_fused, y_all, groups=tr_groups)  # type: ignore[call-arg]
-        except TypeError:
-            final_model.fit(fused.X_fused, y_all)
+        fit_with_optional_groups(final_model, fused.X_fused, y_all, tr_groups)
 
     conformal = ConformalUncertaintyCalibrator(ConformalConfig()).fit(
         y_all,
@@ -167,6 +165,7 @@ def _train_and_export_bundle(
         background_features=fused.X_fused[: min(24, fused.X_fused.shape[0])],
         background_targets=y_all[: min(24, y_all.shape[0])],
         target_schema=trainer_cfg.target_schema,
+        reference_methods=collect_reference_methods(train_ds.records),
     )
     return {
         "chosen_model": chosen_key,

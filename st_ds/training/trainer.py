@@ -176,7 +176,9 @@ def _fit_fold_chemometrics(
     *,
     external_wet: SoilDataset | None = None,
     external_dry: SoilDataset | None = None,
+    holdout_recs: Sequence[Measurement] = (),
 ) -> ChemometricPipeline:
+    """Fit preprocessing on training records; external pairs sharing a sample or site with `holdout_recs` are skipped."""
     wl = train_recs[0].spectrum.wavelength_grid_nm
     chemo = ChemometricPipeline(config.preprocess_config)
     if config.preprocess_config.suppression_mode == "none":
@@ -184,20 +186,38 @@ def _fit_fold_chemometrics(
         return chemo
 
     # Prefer paired wet/dry spectra strictly inside train_recs; fall back to external calibration pairs if supplied
-    dry_by_id = {r.sample_id: r.spectrum.values for r in train_recs if r.moisture_scenario == "dry"}
+    dry_by_id = {r.sample_id: chemo.spectrum_input_values(r.spectrum) for r in train_recs if r.moisture_scenario == "dry"}
     wet_list: list[np.ndarray] = []
     dry_list: list[np.ndarray] = []
     for r in train_recs:
         if r.moisture_scenario == "wet" and r.sample_id in dry_by_id:
-            wet_list.append(r.spectrum.values)
+            wet_list.append(chemo.spectrum_input_values(r.spectrum))
             dry_list.append(dry_by_id[r.sample_id])
 
     if not wet_list and external_wet is not None and external_dry is not None:
-        ext_dry_by_id = {r.sample_id: r.spectrum.values for r in external_dry.records}
+        held_samples = {r.sample_id for r in holdout_recs}
+        held_sites = {r.site_id for r in holdout_recs}
+
+        def _is_held_out(rec: Measurement) -> bool:
+            return rec.sample_id in held_samples or rec.site_id in held_sites
+
+        ext_dry_by_id = {r.sample_id: r for r in external_dry.records}
+        n_skipped = 0
         for r in external_wet.records:
-            if r.sample_id in ext_dry_by_id:
-                wet_list.append(r.spectrum.values)
-                dry_list.append(ext_dry_by_id[r.sample_id])
+            dry_rec = ext_dry_by_id.get(r.sample_id)
+            if dry_rec is None:
+                continue
+            if _is_held_out(r) or _is_held_out(dry_rec):
+                n_skipped += 1
+                continue
+            wet_list.append(chemo.spectrum_input_values(r.spectrum))
+            dry_list.append(chemo.spectrum_input_values(dry_rec.spectrum))
+        if n_skipped and not wet_list:
+            raise SchemaError(
+                "All external wet/dry calibration pairs belong to validation samples or sites; "
+                "using them would leak validation data into EPO/GLSW.",
+                details={"n_skipped_pairs": n_skipped},
+            )
 
     if not wet_list:
         raise SchemaError(
@@ -297,6 +317,7 @@ class STSoilTrainer:
                 tr_recs,
                 external_wet=wet_dataset,
                 external_dry=dry_dataset,
+                holdout_recs=va_recs,
             )
             fusion = FeatureFusionPipeline(self.config.fusion_config)
             fusion.fit(tr_recs, chemometric_pipeline=chemo, profile=dataset.instrument_profile)

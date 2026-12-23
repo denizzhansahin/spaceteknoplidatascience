@@ -178,9 +178,9 @@ X = rng.normal(size=(80, 10))
 y = 2.5 * X[:, 0] - 1.3 * X[:, 1] + 0.4 * (X[:, 2] ** 2) + rng.normal(0, 0.15, size=80)
 
 # 1) Model eğitimi + epistemik belirsizlik
-model = RandomForestSoilRegressor(n_estimators=120, seed=7)
+model = RandomForestSoilRegressor(n_estimators=120, random_state=7)
 model.set_metadata(feature_names=tuple(f"f_{j}" for j in range(10)), target_names=("y_custom",), dataset_source="real_lab")
-model.fit(X[:60], y[:60])
+model.fit(X[:40], y[:40])  # 40-60 kalibrasyon için ayrıldı; model bu satırları görmemeli
 
 y_cal_pred, cal_std = model.predict_distribution(X[40:60])
 conformal = ConformalUncertaintyCalibrator(ConformalConfig(alpha=0.10)).fit(

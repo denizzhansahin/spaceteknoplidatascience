@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from numbers import Real
 from typing import Any, Mapping, Sequence
 
 import numpy as np
@@ -71,7 +72,7 @@ class LayerStockInput:
     depth_top: float = 0.0
     depth_bottom: float = 30.0
     depth_unit: str = "cm"
-    coarse_fraction: float = 0.0
+    coarse_fraction: float | None = 0.0
     coarse_unit: str = "fraction"
     carbon_std: float | None = None
     bulk_density_std: float | None = None
@@ -174,7 +175,7 @@ def _convert_nonnegative_std(
 ) -> float:
     if value is None:
         return 0.0
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if isinstance(value, bool) or not isinstance(value, Real):
         raise SchemaError(
             f"Uncertainty '{field_name}' must be a finite real number.",
             details={"field": field_name, "value": value},
@@ -383,7 +384,7 @@ def compute_layer_stock(
     depth_top: float = 0.0,
     depth_bottom: float = 30.0,
     depth_unit: str = "cm",
-    coarse_fraction: float = 0.0,
+    coarse_fraction: float | None = 0.0,
     coarse_unit: str = "fraction",
     carbon_std: float | None = None,
     bulk_density_std: float | None = None,
@@ -396,7 +397,13 @@ def compute_layer_stock(
 
     If ``bulk_density`` is ``None``, no stock is computed and no implicit
     fallback density is substituted (DEF-005 / ADR-004).
+
+    ``coarse_fraction=None`` means "not measured": it is taken as 0 and stated in ``notes``.
     """
+    notes: list[str] = []
+    if coarse_fraction is None:
+        coarse_fraction = 0.0
+        notes.append("Coarse fragments were not measured; assumed 0, so the stock may be overestimated.")
     norm = validate_stock_units(
         carbon_value=carbon_value,
         carbon_unit=carbon_unit,
@@ -418,7 +425,8 @@ def compute_layer_stock(
             quality_status=QualityStatus.INSUFFICIENT_DATA,
             quality_flags=[QualityFlag.MISSING_BULK_DENSITY],
             notes=[
-                "Bulk density is missing; carbon stock cannot be computed (no implicit default per ADR-004/DEF-005)."
+                "Bulk density is missing; carbon stock cannot be computed (no implicit default per ADR-004/DEF-005).",
+                *notes,
             ],
             label=label,
         )
@@ -465,6 +473,18 @@ def compute_layer_stock(
             cov_matrix=cov_matrix,
         )
 
+        if cov_matrix is None:
+            missing_std = [
+                name
+                for name, std in zip(STOCK_PARAM_NAMES, (carbon_std, bulk_density_std, depth_std, coarse_std))
+                if std is None
+            ]
+            if missing_std:
+                notes.append(
+                    f"No uncertainty supplied for {', '.join(missing_std)}; treated as exact, "
+                    "so stock_std_mg_ha is a lower bound."
+                )
+
     return CarbonStockResult(
         stock_mg_ha=stock_mg_ha,
         stock_std_mg_ha=uncertainty_res.stock_std_mg_ha if uncertainty_res is not None else None,
@@ -472,7 +492,7 @@ def compute_layer_stock(
         uncertainty=uncertainty_res,
         quality_status=QualityStatus.OK,
         quality_flags=[],
-        notes=[],
+        notes=notes,
         label=label,
     )
 
@@ -564,7 +584,20 @@ def compute_profile_stock(
     total_stock = float(sum(res.stock_mg_ha for res in ordered if res.stock_mg_ha is not None))
     UnitRegistry.validate_physical_range("carbon_stock", total_stock)
 
+    n_gaps = sum(
+        1
+        for prev, curr in zip(ordered, ordered[1:])
+        if curr.normalized_inputs.depth_top_cm - prev.normalized_inputs.depth_bottom_cm > 1e-6
+    )
+    if n_gaps:
+        notes.append(f"{n_gaps} depth gap(s) between layers are not included in the total stock.")
+
     layers_with_unc = [res for res in ordered if res.uncertainty is not None]
+    if layers_with_unc and len(layers_with_unc) < len(ordered):
+        notes.append(
+            f"{len(ordered) - len(layers_with_unc)} of {len(ordered)} layers have no uncertainty input; "
+            "total_stock_std_mg_ha covers only the others and is a lower bound."
+        )
     total_std: float | None = None
     dominant_source: str | None = None
     if layers_with_unc:

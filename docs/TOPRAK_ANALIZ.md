@@ -104,7 +104,7 @@ Conventional laboratory soil carbon assays (dry combustion elemental analyzers a
    - **🇬🇧** Positivity is enforced via `Softplus` heads while closure regularization keeps total carbon consistent with organic + inorganic fractions.
 
 5. **Conformal Belirsizlik ve Alan Dışı (OOD) Güvenlik Kapısı (*Uncertainty & OOD Gate*):**
-   $$q_{1-\alpha} = \mathrm{Quantile}\!\left(\frac{|y_j - \hat{y}_j|}{\max(\hat{\sigma}_j, \varepsilon)},\; \frac{\lceil (n+1)(1-\alpha) \rceil}{n}\right), \qquad \mathrm{CI}_{90}(x^\star) = \hat{y}(x^\star) \pm q_{0.90}\hat{\sigma}(x^\star)$$
+   $$q_{1-\alpha} = r_{(\lceil (n+1)(1-\alpha) \rceil)},\; r_j = \frac{|y_j - \hat{y}_j|}{\max(\hat{\sigma}_j, \varepsilon)}, \qquad \mathrm{CI}_{90}(x^\star) = \hat{y}(x^\star) \pm q_{0.90}\hat{\sigma}(x^\star)$$
    $$\mathrm{OOD}(x^\star) = \max\!\left(\frac{d_{\text{Mahal}}(x^\star)}{\tau_M},\; \frac{d_{\text{kNN}}(x^\star)}{\tau_K}\right) > 1.0 \implies \texttt{OUT\_OF\_DOMAIN}$$
    - **🇹🇷** Yeni toprak örneği eğitim veri setinin toprak/mineral/nem zarfı dışındaysa sistem nokta tahminiyle kullanıcıyı yanıltmaz (`st_ds.uncertainty`).
    - **🇬🇧** Distribution-free finite-sample intervals paired with dual Mahalanobis + k-NN applicability-domain gating flag novel soil matrices before erroneous agronomic decisions occur.

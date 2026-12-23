@@ -47,6 +47,23 @@
 
 ---
 
+## 2.2. Denetim Düzeltmeleri (22 Aralık 2026)
+
+Amaç yeni özellik değil, sessizce yanlış veya uydurma üretilen sonuçların kapatılmasıdır. Her madde için `tests/unit/test_audit_regressions.py` veya `tests/integration/test_audit_cli_viz.py` içinde test vardır.
+
+- **Girdi:** Soğurma spektrumu ikinci kez dönüştürülmez; `valid_mask=False` bantlar kullanılmaz; ham sayım reddedilir. Boş kimlikler hata verir, `001` korunur, eksik laboratuvar yöntemi uydurulmaz.
+- **Rapor durumu:** Sentetik eğitimli model her zaman işaretlenir; girdinin daha kötü durumu korunur; SIC bilinmiyorsa SOC < %2 için sınıf verilmez; eğitilmemiş HybridNet sınıf olasılıkları raporlanmaz; eğitimde görülmemiş nem durumu alan dışı sayılır.
+- **Belirsizlik:** Conformal sıra düzeltildi, az örnekte ulaşılabilen kapsam yazılır; kalibrasyonsuz aralık istenen orana uyar; stok hesabında varsayılan/eksik girdiler not edilir.
+- **Performans:** Grafik, pano ve PDF eğitim verisi üzerindeki hatayı performans gibi göstermez (`evaluation_basis`: `oof`, `external`, `in_sample`, `unavailable`); tahmin edilmeyen hedefin yerine SOC konmaz; dış EPO çiftleri doğrulama sahalarını içeremez.
+- **XAI:** Rastgele ormanda anlamlı adım kullanılır; etki yoksa sıralama verilmez.
+- **Kayıt:** Artefaktlar geçici klasörde hazırlanıp taşınır, gerçek oluşturma zamanı yazılır, JSON çıktısında `NaN` engellenir; `MS/cm` reddedilir, `mHz` milihertz olarak okunur.
+- **Veri kaynağı:** `real_device` (saha cihazı ölçümü) eklendi; grafik ve PDF bunu laboratuvar verisi olarak etiketlemez.
+- **Kalite puanı:** Ölçülmemişse `null` kalır (önceden `1.0` yazılıyordu).
+- **Betikler:** `scripts/*.sh` mutlak `STDS_RUNS_DIR` yolunu artık proje klasörünün altına yazmaz.
+- **Doğrulama:** `pytest tests/` 165 passed.
+
+---
+
 ## 3. Kapatılan Kritik Güvenlik ve Bilimsel Kusurlar (`DEF-001`..`DEF-009`)
 
 1. **`DEF-001` (EPO Uzay Uyuşmazlığı):** `EPO.fit` ve `EPO.transform` arasındaki farklı ön-işleme hatası kaldırıldı; uzay imzası (`space_signature`) uyuşmazlığı `CalibrationError` ile durdurulur.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from st_ds.carbon.stock import STOCK_PARAM_NAMES
+from st_ds.domain.errors import STDSError
 from st_ds.domain.schemas import PredictionReport
 from st_ds.i18n import pick_text, t
 from st_ds.spatial.kriging import KrigingPrediction, ordinary_kriging
@@ -34,6 +36,7 @@ class SpatialPlotBundle:
     sample_values: np.ndarray
     grid_x_m: np.ndarray
     grid_y_m: np.ndarray
+    value_source: str = ""
 
 
 def compute_spatial_kriging_bundle(
@@ -41,6 +44,7 @@ def compute_spatial_kriging_bundle(
     target_values: np.ndarray,
     *,
     grid_size: int = 24,
+    value_source: str = "",
 ) -> SpatialPlotBundle | None:
     """Aggregate unique spatial sites and compute a 2D Ordinary Kriging surface if feasible."""
     valid = np.isfinite(arrays.longitudes) & np.isfinite(arrays.latitudes) & np.isfinite(target_values)
@@ -85,7 +89,8 @@ def compute_spatial_kriging_bundle(
             n_lags=6,
             min_points=8,
         )
-    except Exception:
+    except (STDSError, np.linalg.LinAlgError, RuntimeError, ValueError) as exc:
+        warnings.warn(f"Kriging was skipped: {exc}", UserWarning, stacklevel=2)
         return None
 
     sample_m = krig.variogram.coordinate_frame.to_local_meters(uniq_coords) if krig.variogram else uniq_coords
@@ -97,6 +102,7 @@ def compute_spatial_kriging_bundle(
         sample_values=uniq_vals,
         grid_x_m=qx_m,
         grid_y_m=qy_m,
+        value_source=value_source,
     )
 
 
@@ -493,7 +499,8 @@ def plot_21_carbon_stock_and_tornado(
             missing_bd_count += 1
             continue
         stock_vals.append(float(s_val))
-        stock_stds.append(float(cs.get("stock_std_mg_ha") or 0.0))
+        s_std = cs.get("stock_std_mg_ha")
+        stock_stds.append(float(s_std) if s_std is not None else np.nan)
         sample_names.append(str(r.identity.get("sample_id", len(sample_names))))
         unc = cs.get("uncertainty") or {}
         vc = unc.get("variance_contributions") or {}
@@ -661,6 +668,11 @@ def plot_22_spatial_variogram(
             en="Matheron empirical variogram points, nugget/sill/range parameters, and model fit.",
         ),
         dataset_source=dataset_source,
+        subtitle=(
+            pick_text(config.lang, tr=f"Değer kaynağı: {spatial.value_source}", en=f"Value source: {spatial.value_source}")
+            if spatial.value_source
+            else None
+        ),
     )
 
 
@@ -711,7 +723,13 @@ def plot_23_ordinary_kriging_2d_3d(
 
     ax2d = fig.add_subplot(1, 2, 1)
     cf = ax2d.contourf(GX, GY, Z_pred, levels=16, cmap="YlGn")
-    fig.colorbar(cf, ax=ax2d, fraction=0.046, pad=0.04).set_label(pick_text(config.lang, tr=f"Kriging Tahmini {target_name} (%)", en=f"Kriging Estimate {target_name} (%)"))
+    fig.colorbar(cf, ax=ax2d, fraction=0.046, pad=0.04).set_label(
+        pick_text(
+            config.lang,
+            tr=f"Kriging Tahmini {target_name} (%) — nokta kaynağı: {spatial.value_source or '-'}",
+            en=f"Kriging Estimate {target_name} (%) — point source: {spatial.value_source or '-'}",
+        )
+    )
     # Overlay uncertainty contours & extrapolation boundary
     cs_std = ax2d.contour(GX, GY, Z_std, levels=6, colors="#1A202C", linestyles="--", linewidths=0.8)
     ax2d.clabel(cs_std, inline=True, fontsize=7.2, fmt="±%.2f")
@@ -741,7 +759,7 @@ def plot_23_ordinary_kriging_2d_3d(
         color=PALETTE["vermilion"],
         s=34,
         depthshade=False,
-        label=pick_text(config.lang, tr="Gözlem", en="Observation"),
+        label=spatial.value_source or pick_text(config.lang, tr="Gözlem", en="Observation"),
     )
     fig.colorbar(surf, ax=ax3d, shrink=0.58, pad=0.08).set_label(f"{target_name} (%)")
     ax3d.set_title(pick_text(config.lang, tr="3D Kriging Arazi Yüzeyi", en="3D Kriging Terrain Surface"))

@@ -1,4 +1,4 @@
-"""Signed, versioned, zero-pickle deployment artifact bundling and verification (Section 26, DEF-006).
+"""Checksummed, versioned, zero-pickle deployment artifact bundling and verification (Section 26, DEF-006).
 
 Bundle layout inside `bundle_dir/`:
     manifest.json            # SemVer, ArtifactMetadata, InstrumentProfile, TargetLabelSchema, hashes
@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
+import tempfile
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -117,7 +119,8 @@ class _FrozenDecisionTree:
         self.value = np.asarray(value, dtype=np.float64)
 
     def predict(self, X: np.ndarray) -> np.ndarray:
-        arr = np.asarray(X, dtype=np.float64)
+        # sklearn trees store X as float32; the same precision is needed to take the same branch at a threshold.
+        arr = np.asarray(X, dtype=np.float32)
         n_samples = arr.shape[0]
         nodes = np.zeros(n_samples, dtype=np.int64)
         active = self.children_left[nodes] != self.children_right[nodes]
@@ -257,6 +260,7 @@ def _serialize_model_safetensors(model: BaseSoilRegressor, out_path: Path) -> di
         base_meta["weight_format"] = "safetensors_torch"
         base_meta["hybrid_config"] = model.config_.to_dict()
         base_meta["n_spectral_features"] = model.n_spectral_features
+        base_meta["class_head_trained"] = bool(model.class_head_trained_)
         return base_meta
 
     tensors: dict[str, np.ndarray] = {}
@@ -416,6 +420,7 @@ def _deserialize_model_from_bundle(
         )
         reg.config_ = cfg
         reg.net_ = net
+        reg.class_head_trained_ = bool(model_spec.get("class_head_trained", False))
         model = reg
     elif cls_name == "PLSRRegressor":
         if wfmt != "safetensors_numpy":
@@ -561,8 +566,11 @@ def save_artifact(
     ):
         raise ArtifactCompatibilityError("FeatureFusionPipeline internal scaler arrays are incomplete.")
 
-    out_dir = Path(bundle_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    # Build the bundle in a staging directory so an interrupted export never leaves a half-written bundle behind.
+    final_dir = Path(bundle_dir)
+    final_dir.mkdir(parents=True, exist_ok=True)
+    staging = tempfile.TemporaryDirectory(dir=final_dir.parent, prefix=f".{final_dir.name}.tmp-")
+    out_dir = Path(staging.name)
 
     # 1. Serialize model weights cleanly via safetensors
     weight_filename = DEFAULT_WEIGHT_FILENAME
@@ -686,11 +694,7 @@ def save_artifact(
         "domain_envelope": ood_meta["domain_envelope"] if ood_meta is not None else None,
         "reference_methods": dict(
             reference_methods
-            or {
-                "soc_pct": "dry_combustion_acid_pretreated_iso10694",
-                "sic_pct": "calcimeter_iso10693",
-                "tc_pct": "dry_combustion_dumas_iso10694",
-            }
+            or {t: "unknown" for t in model.target_names}
         ),
         "intended_use": (
             "Standalone soil carbon prediction (SOC/SIC/TC on dry-matter % basis), "
@@ -718,7 +722,7 @@ def save_artifact(
         card_payload.update(dict(model_card_overrides))
     card_path.write_text(json.dumps(card_payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    # 4. Compute SHA-256 digests and write signed manifest.json
+    # 4. Compute SHA-256 digests and write the checksummed manifest.json (integrity check, not a signature)
     tracked_files = [weight_filename, npz_filename, "model_card.json"]
     file_entries: dict[str, dict[str, Any]] = {}
     for fname in tracked_files:
@@ -772,7 +776,13 @@ def save_artifact(
 
     manifest_path = out_dir / "manifest.json"
     manifest_path.write_text(json.dumps(core_manifest, indent=2, ensure_ascii=False), encoding="utf-8")
-    return out_dir
+
+    # Publish with the manifest last: until it is in place the directory is rejected by verify_artifact_integrity.
+    (final_dir / "manifest.json").unlink(missing_ok=True)
+    for fname in (*tracked_files, "manifest.json"):
+        os.replace(out_dir / fname, final_dir / fname)
+    staging.cleanup()
+    return final_dir
 
 
 def verify_artifact_integrity(bundle_dir: str | Path) -> dict[str, Any]:

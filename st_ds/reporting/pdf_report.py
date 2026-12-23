@@ -56,19 +56,21 @@ def _format_pdf_provenance_badge(
     lang: LangCode,
 ) -> tuple[str, str, bool]:
     """Return (badge_text, badge_color, is_synthetic_involved) obeying Risk 9 dual-source provenance."""
-    meas_norm = str(dataset_source or "synthetic").lower()
+    meas_norm = str(dataset_source or "unknown").lower()
     train_norm = str(training_dataset_source).lower() if training_dataset_source else meas_norm
     is_synth = ("synthetic" in meas_norm) or ("synthetic" in train_norm)
+    is_unknown = not is_synth and "unknown" in (meas_norm, train_norm)
+    real_key = "badge_device" if meas_norm == "real_device" else "badge_real"
     if training_dataset_source and meas_norm != train_norm:
         detail = f"model={training_dataset_source}, data={dataset_source}"
         badge = (
             t("badge_mixed_synthetic", lang, detail=detail)
             if is_synth
-            else f"{t('badge_real', lang)} | model={training_dataset_source}, data={dataset_source}"
+            else f"{t('badge_unknown' if is_unknown else real_key, lang)} | model={training_dataset_source}, data={dataset_source}"
         )
     else:
-        badge = t("badge_synthetic" if is_synth else "badge_real", lang)
-    badge_color = "#B7791F" if is_synth else "#276749"
+        badge = t("badge_synthetic" if is_synth else ("badge_unknown" if is_unknown else real_key), lang)
+    badge_color = "#B7791F" if (is_synth or is_unknown) else "#276749"
     return badge, badge_color, is_synth
 
 
@@ -78,7 +80,7 @@ def _new_pdf_page(
     *,
     lang: LangCode,
     page_num: int,
-    dataset_source: str = "synthetic",
+    dataset_source: str = "unknown",
     training_dataset_source: str | None = None,
 ) -> tuple[Figure, Any]:
     fig = plt.figure(figsize=_PAGE_SIZE, facecolor="#FFFFFF")
@@ -287,22 +289,32 @@ def _summarize_arrays_for_lifecycle(
 
     cc = dict(chem_config or {})
     sup_mode = str(cc.get("suppression_mode", "none")).upper()
+    signal_modes = ", ".join(sorted({r.spectrum.mode.value for r in dataset.records}))
+    has_cv = ctx.benchmark is not None
+    bundle_sha = str(artifact_info.get("bundle_sha256") or "-")
+    in_memory = bundle_sha in ("-", "in_memory_viz_session")
     proc_lines = [
         pick_text(lang, tr="• Aşama 1 (Alan & Birim): UnitRegistry + InstrumentProfile doğrulaması", en="• Stage 1 (Domain & Units): UnitRegistry + InstrumentProfile validation"),
-        pick_text(lang, tr="• Aşama 2 (Radyometri & QC): Karanlık/Beyaz normalizasyon + SNR/doygunluk", en="• Stage 2 (Radiometry & QC): Dark/White normalization + SNR/saturation"),
+        pick_text(lang, tr=f"• Aşama 2 (Sinyal QC): SNR/doygunluk; giriş sinyali: {signal_modes}", en=f"• Stage 2 (Signal QC): SNR/saturation; input signal: {signal_modes}"),
         pick_text(lang, tr=f"• Aşama 3 (Kemometri): Absorbance={cc.get('use_absorbance', True)}, SNV={cc.get('use_snv', True)}, Fiziksel SG (pencere={cc.get('sg_window', 7)})", en=f"• Stage 3 (Chemometrics): Absorbance={cc.get('use_absorbance', True)}, SNV={cc.get('use_snv', True)}, Physical SG (win={cc.get('sg_window', 7)})"),
-        pick_text(lang, tr=f"• Aşama 4 (Nem Bastırma): {sup_mode} (eğitim uzayı SHA-256 mühürlü)", en=f"• Stage 4 (Moisture Suppression): {sup_mode} (fit space SHA-256 sealed)"),
-        pick_text(lang, tr=f"• Aşama 5 (Füzyon & Bölme): Vis-NIR bantları + kovaryatlar + saha-ayrık GroupKFold", en="• Stage 5 (Fusion & Split): Vis-NIR bands + covariates + site-disjoint GroupKFold"),
-        pick_text(lang, tr=f"• Aşama 6 (Paket Güvenliği): Sıfır-pickle .safetensors ({str(artifact_info.get('bundle_sha256', '-'))[:12]}...)", en=f"• Stage 6 (Bundle Security): Zero-pickle .safetensors ({str(artifact_info.get('bundle_sha256', '-'))[:12]}...)"),
+        pick_text(lang, tr=f"• Aşama 4 (Nem Bastırma): {'uygulanmadı' if sup_mode == 'NONE' else sup_mode}", en=f"• Stage 4 (Moisture Suppression): {'not applied' if sup_mode == 'NONE' else sup_mode}"),
+        pick_text(lang, tr=f"• Aşama 5 (Füzyon & Bölme): bantlar + kovaryatlar; saha-ayrık çapraz doğrulama {'yapıldı' if has_cv else 'yapılmadı'}", en=f"• Stage 5 (Fusion & Split): bands + covariates; site-disjoint cross-validation {'done' if has_cv else 'not run'}"),
+        (
+            pick_text(lang, tr="• Aşama 6 (Paket): bellekte eğitilen geçici model, kaydedilmiş paket yok", en="• Stage 6 (Bundle): temporary in-memory model, no saved bundle")
+            if in_memory
+            else pick_text(lang, tr=f"• Aşama 6 (Paket): SHA-256 doğrulandı ({bundle_sha[:12]}...)", en=f"• Stage 6 (Bundle): SHA-256 verified ({bundle_sha[:12]}...)")
+        ),
     ]
 
     best_entry = ctx.best_entry
     best_name = best_entry.model_name if best_entry is not None else str(artifact_info.get("model_name", "-"))
-    r2_str = f"{best_entry.oof_metrics.r2:.3f}" if (best_entry and best_entry.oof_metrics.r2 is not None) else "-"
-    rmse_str = f"{best_entry.oof_metrics.rmse:.4f}%" if best_entry else "-"
+    metrics_label, headline = ctx.headline_metrics()
+    r2_str = f"{headline.r2:.3f}" if (headline is not None and headline.r2 is not None) else "-"
+    rmse_str = f"{headline.rmse:.4f}%" if headline is not None else "-"
     ci_cov = "-"
-    if np.all(np.isfinite(ctx.y_true)) and ctx.y_true.size > 0:
-        inside = np.mean((ctx.y_true >= ctx.ci_lower) & (ctx.y_true <= ctx.ci_upper))
+    has_ci = np.isfinite(ctx.y_true) & np.isfinite(ctx.ci_lower) & np.isfinite(ctx.ci_upper)
+    if np.any(has_ci):
+        inside = np.mean((ctx.y_true[has_ci] >= ctx.ci_lower[has_ci]) & (ctx.y_true[has_ci] <= ctx.ci_upper[has_ci]))
         ci_cov = f"%{100.0 * float(inside):.1f}" if lang == "tr" else f"{100.0 * float(inside):.1f}%"
     ood_pct = f"%{100.0 * ctx.ood_batch.ood_rate:.1f}" if (ctx.ood_batch is not None and lang == "tr") else (f"{100.0 * ctx.ood_batch.ood_rate:.1f}%" if ctx.ood_batch is not None else "-")
     stocks = [
@@ -312,12 +324,26 @@ def _summarize_arrays_for_lifecycle(
     ]
     stock_str = f"{min(stocks):.1f}–{max(stocks):.1f} Mg/ha (n={len(stocks)})" if stocks else pick_text(lang, tr="Hesaplanmadı (eksik HA)", en="Not computed (missing BD)")
 
+    depths = sorted({(float(a), float(b)) for a, b in zip(arrays.depth_top_cm, arrays.depth_bottom_cm)})
+    depth_str = (
+        f"{depths[0][0]:g}-{depths[0][1]:g} cm"
+        if len(depths) == 1
+        else pick_text(lang, tr=f"{len(depths)} farklı derinlik", en=f"{len(depths)} depth intervals")
+    )
+
+    def _fmt_mean(arr: np.ndarray) -> str:
+        valid = arr[np.isfinite(arr)]
+        return f"{float(np.mean(valid)):.2f}%" if valid.size else pick_text(lang, tr="ölçülmedi", en="absent")
+
+    ref_means = " / ".join(_fmt_mean(a) for a in (arrays.soc, arrays.sic, arrays.tc))
+
     out_lines = [
-        pick_text(lang, tr=f"• Seçilen Model: {best_name} (OOF R²={r2_str}, RMSE={rmse_str})", en=f"• Selected Model: {best_name} (OOF R²={r2_str}, RMSE={rmse_str})"),
+        pick_text(lang, tr=f"• Model: {best_name} ({metrics_label} R²={r2_str}, RMSE={rmse_str})", en=f"• Model: {best_name} ({metrics_label} R²={r2_str}, RMSE={rmse_str})"),
+        *([f"• {ctx.evaluation_note(lang)}"] if ctx.evaluation_basis else []),
         pick_text(lang, tr=f"• Tahmin {ctx.target_name}: {_fmt_range(ctx.y_pred, '%')}", en=f"• Predicted {ctx.target_name}: {_fmt_range(ctx.y_pred, '%')}"),
-        pick_text(lang, tr=f"• Referans SOC / SIC / TC ort: {np.nanmean(arrays.soc):.2f}% / {np.nanmean(arrays.sic):.2f}% / {np.nanmean(arrays.tc):.2f}%", en=f"• Reference SOC / SIC / TC mean: {np.nanmean(arrays.soc):.2f}% / {np.nanmean(arrays.sic):.2f}% / {np.nanmean(arrays.tc):.2f}%"),
+        pick_text(lang, tr=f"• Referans SOC / SIC / TC ort: {ref_means}", en=f"• Reference SOC / SIC / TC mean: {ref_means}"),
         pick_text(lang, tr=f"• %90 Conformal Kapsam: {ci_cov} | OOD Risk Oranı: {ood_pct}", en=f"• 90% Conformal Coverage: {ci_cov} | OOD Risk Rate: {ood_pct}"),
-        pick_text(lang, tr=f"• Karbon Stoku (0-30 cm): {stock_str}", en=f"• Carbon Stock (0-30 cm): {stock_str}"),
+        pick_text(lang, tr=f"• Karbon Stoku ({depth_str}): {stock_str}", en=f"• Carbon Stock ({depth_str}): {stock_str}"),
         pick_text(lang, tr=f"• Başarısız / Uyarı Kaydı: {sum(1 for r in ctx.reports if r is None)} hata", en=f"• Failed / Error Records: {sum(1 for r in ctx.reports if r is None)} failed"),
     ]
 
@@ -365,14 +391,15 @@ def generate_analysis_pdf_report(
     pdf_path = Path(output_pdf)
     pdf_path.parent.mkdir(parents=True, exist_ok=True)
     art = dict(artifact_info or {})
-    ds_source = str(getattr(dataset, "dataset_source", "synthetic"))
+    ds_source = str(getattr(dataset, "dataset_source", "unknown"))
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     page_counter = [1]
 
     best_entry = ctx.best_entry
     best_model = best_entry.model_name if best_entry is not None else str(art.get("model_name", "-"))
-    r2_val = f"{best_entry.oof_metrics.r2:.3f}" if (best_entry and best_entry.oof_metrics.r2 is not None) else "-"
-    rmse_val = f"{best_entry.oof_metrics.rmse:.4f}%" if best_entry else "-"
+    metrics_label, headline = ctx.headline_metrics()
+    r2_val = f"{headline.r2:.3f}" if (headline is not None and headline.r2 is not None) else "-"
+    rmse_val = f"{headline.rmse:.4f}%" if headline is not None else "-"
     ood_val = (
         f"%{ctx.ood_batch.ood_rate * 100:.1f}"
         if (ctx.ood_batch is not None and eff_lang == "tr")
@@ -392,7 +419,7 @@ def generate_analysis_pdf_report(
             (pick_text(eff_lang, tr="ÖRNEK / SAHA", en="SAMPLES / SITES"), f"{len(dataset.records)} / {len(dataset.unique_site_ids)}", _BLUE),
             (pick_text(eff_lang, tr="HEDEF DEĞİŞKEN", en="TARGET FRACTION"), str(ctx.target_name), _TEAL),
             (pick_text(eff_lang, tr="SEÇİLEN MODEL", en="SELECTED MODEL"), best_model[:18], _NAVY),
-            ("OOF R² / RMSE", f"{r2_val} | {rmse_val}", "#805AD5"),
+            (f"{metrics_label.split(' / ')[0]} R² / RMSE", f"{r2_val} | {rmse_val}", "#805AD5"),
             (pick_text(eff_lang, tr="OOD RİSK ORANI", en="OOD RISK RATE"), ood_val, _AMBER),
             (pick_text(eff_lang, tr="GRAFİK / TABLO", en="PLOTS / TABLES"), f"{len(plots)} PNG | {len(tables)} CSV", "#D55E00"),
         ]
@@ -545,11 +572,11 @@ def generate_prediction_pdf_report(
     if "results" in payload and isinstance(payload["results"], list):
         records = [dict(r) for r in payload["results"] if isinstance(r, Mapping)]
         failures = list(payload.get("failures") or payload.get("errors") or [])
-        ds_source = "synthetic"
+        ds_source = "unknown"
         if records:
             ident0 = records[0].get("identity") or {}
             prov0 = records[0].get("provenance") or {}
-            train_source = str(prov0.get("training_dataset_source") or prov0.get("dataset_source") or "synthetic")
+            train_source = str(prov0.get("training_dataset_source") or prov0.get("dataset_source") or "unknown")
             ds_source = str(
                 ident0.get("dataset_source")
                 or prov0.get("measurement_dataset_source")
@@ -560,7 +587,7 @@ def generate_prediction_pdf_report(
         failures = []
         ident0 = payload.get("identity") or {}
         prov0 = payload.get("provenance") or {}
-        train_source = str(prov0.get("training_dataset_source") or prov0.get("dataset_source") or "synthetic")
+        train_source = str(prov0.get("training_dataset_source") or prov0.get("dataset_source") or "unknown")
         ds_source = str(
             ident0.get("dataset_source")
             or prov0.get("measurement_dataset_source")
@@ -569,8 +596,18 @@ def generate_prediction_pdf_report(
     else:
         records = []
         failures = list(payload.get("failures") or payload.get("errors") or [])
-        ds_source = str(payload.get("dataset_source", "synthetic"))
+        ds_source = str(
+            payload.get("dataset_source") or ("synthetic" if payload.get("is_synthetic_smoke_only") else "unknown")
+        )
         train_source = ds_source
+
+    coverages = {
+        round(float(ci["nominal_coverage"]), 3)
+        for r in records
+        if (ci := (r.get("carbon_metrics") or {}).get("confidence_interval") or {}).get("nominal_coverage") is not None
+    }
+    # The attainable level can be below 90 % when few calibration samples exist, so it is read from the report.
+    ci_level = f"{100.0 * coverages.pop():.0f}" if len(coverages) == 1 else ""
 
     eff_source_policy = "synthetic" if ("synthetic" in ds_source.lower() or "synthetic" in str(train_source or "").lower()) else ds_source
 
@@ -696,9 +733,9 @@ def generate_prediction_pdf_report(
 
         if records:
             headers = (
-                ["Örnek ID", "Saha", "SOC (%)", "%90 CI", "SIC (%)", "TC (%)", "Stok (Mg/ha)", "OOD", "Durum"]
+                ["Örnek ID", "Saha", "SOC (%)", f"%{ci_level} CI" if ci_level else "CI", "SIC (%)", "TC (%)", "Stok (Mg/ha)", "OOD", "Durum"]
                 if eff_lang == "tr"
-                else ["Sample ID", "Site", "SOC (%)", "90% CI", "SIC (%)", "TC (%)", "Stock (Mg/ha)", "OOD", "Status"]
+                else ["Sample ID", "Site", "SOC (%)", f"{ci_level}% CI" if ci_level else "CI", "SIC (%)", "TC (%)", "Stock (Mg/ha)", "OOD", "Status"]
             )
             rows: list[list[str]] = []
             for r in records:

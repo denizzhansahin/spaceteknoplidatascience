@@ -109,8 +109,13 @@ def evaluate_signal_qc(
         else cfg.saturation_value
     )
     flagged_sat = np.asarray(spectrum.saturation_flags or tuple(False for _ in vals_1d), dtype=bool)
-    threshold_sat = vals_1d >= sat_limit
-    sat_mask = flagged_sat | threshold_sat
+    if spectrum.mode == SpectralSignalMode.ABSORBANCE:
+        # Reflectance >= limit corresponds to absorbance <= -log10(limit); high absorbance is just dark soil.
+        threshold_sat = vals_1d <= -np.log10(sat_limit)
+    else:
+        threshold_sat = vals_1d >= sat_limit
+    # Readings in bands already excluded by valid_mask are not used, so they cannot saturate the result.
+    sat_mask = flagged_sat | (threshold_sat & mask)
     sat_indices = tuple(int(i) for i in np.where(sat_mask)[0])
     sat_frac = float(np.mean(sat_mask))
 

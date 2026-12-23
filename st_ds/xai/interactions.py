@@ -19,8 +19,10 @@ from st_ds.domain.errors import SchemaError
 from st_ds.domain.protocols import RegressorProtocol
 from st_ds.models.hybrid_net import STSoilHybridNet
 from st_ds.xai.sensitivity import (
+    PIECEWISE_CONSTANT_STEP,
     TARGET_TO_HYBRID_HEAD,
     eval_scalar_predictions,
+    is_piecewise_constant,
     resolve_torch_network,
 )
 
@@ -154,8 +156,12 @@ def interaction_score(
         raw_mixed = _torch_mixed_partial(net, x_arr, idx_i, idx_j, target_name=target_name)
         method = "mixed_partial_autograd"
     else:
-        delta_i = float(step * max(scale_i, 1.0))
-        delta_j = float(step * max(scale_j, 1.0))
+        if is_piecewise_constant(predict_or_model):
+            delta_i = PIECEWISE_CONSTANT_STEP * scale_i
+            delta_j = PIECEWISE_CONSTANT_STEP * scale_j
+        else:
+            delta_i = float(step * max(scale_i, 1.0))
+            delta_j = float(step * max(scale_j, 1.0))
         raw_mixed = _finite_diff_mixed_partial(
             predict_or_model,
             x_arr,

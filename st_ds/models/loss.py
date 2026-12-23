@@ -171,7 +171,15 @@ class STSoilMultiTaskLoss(nn.Module):
             breakdown["loss_tc"] = float(l_tc.detach().cpu().item())
 
         # Physical closure consistency penalty: (TC_aux - SOC - SIC)^2
-        if "tc_aux_mean" in outputs and "sic_mean" in outputs and self.config.lambda_close > 0.0:
+        # Only applied when it links labelled heads: with a single SOC or SIC label the other two heads are
+        # unsupervised and the penalty would drag the labelled head toward arbitrary values.
+        closure_supervised = tc_target is not None or (soc_target is not None and sic_target is not None)
+        if (
+            closure_supervised
+            and "tc_aux_mean" in outputs
+            and "sic_mean" in outputs
+            and self.config.lambda_close > 0.0
+        ):
             residual = (outputs["tc_aux_mean"] - outputs["soc_mean"] - outputs["sic_mean"]) / max(
                 float(tc_scale), 1e-3
             )

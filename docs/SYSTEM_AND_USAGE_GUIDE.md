@@ -88,7 +88,7 @@ report = trainer.run_benchmark(dataset, split_folds=folds, include_optional_mode
 print("Model Sıralaması (OOF RMSE):", report.summary_table())
 ```
 
-### 3.2 İmzalı Artifact Yükleme ve Çıkarım (`STSoilAnalyzer`)
+### 3.2 Özet Doğrulamalı Artifact Yükleme ve Çıkarım (`STSoilAnalyzer`)
 
 ```python
 from st_ds import STSoilAnalyzer, inspect_artifact

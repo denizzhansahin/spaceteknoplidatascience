@@ -123,7 +123,7 @@ Komut/Python Açık Parametresi (--lang en)  >  OS Ortam Değişkeni (STDS_LANG=
 | `--output` *(Zorunlu)* | Klasör yolu | — | `.safetensors` ağırlıkları + `manifest.json` (SHA-256) + `MODEL_CARD.md` + ön-işleme/Conformal/OOD durumunu yazar. |
 | `--model` | `auto`, `plsr`, `kernel_ridge` (`kernel_ridge_rbf`), `random_forest`, `local_plsr` (`local_plsr_mbl`), `hybrid_net` (`st_soil_hybrid_net`) | `auto` | `auto`: Tüm 5 modeli kıyaslayıp en düşük OOF RMSE'li modeli seçer. Sabit bir model verirseniz doğrudan o aile eğitilir. |
 | `--target` | `soc_pct`, `sic_pct`, `tc_pct` veya özel hedef adı | `soc_pct` | Ana tahmin/kalibrasyon hedefi (ör. `--target tc_pct` veya `--target protein_pct`). |
-| `--multi-target` | *(bayrak)* | `False` | Açılırsa veri setinde eksiksiz olan `soc_pct`, `sic_pct`, `tc_pct` hedeflerini ortak eğitir (çıktıda kütle kapatma ve tam SIC/TC üretir). |
+| `--multi-target` | *(bayrak)* | `False` | Açılırsa veri setinde eksiksiz olan `soc_pct`, `sic_pct`, `tc_pct` hedeflerini ortak eğitir; etiketi eksik hedef atlanır, uyarı verilir ve çıktıdaki `dropped_targets` alanında yazılır (çıktıda kütle kapatma ve tam SIC/TC üretir). |
 | `--suppression-mode` | `none`, `epo`, `glsw` | `none` | Kemometrik ön-işleme bastırma katmanı. |
 | `--epo-q`, `--wet`, `--dry` | Tamsayı / Dosya yolu | `None` | `--suppression-mode epo/glsw` için rank ve harici nem çiftleri. |
 | `--folds` | Tamsayı `>= 2` | `3` | OOF kalibrasyon ve Conformal belirsizlik aralığı için kat sayısı. |

@@ -12,6 +12,7 @@ from st_ds.chemometrics.epo import EPO, EPOConfig
 from st_ds.chemometrics.pipeline import ChemometricPipeline
 from st_ds.chemometrics.savgol import savgol_derivative
 from st_ds.chemometrics.transforms import snv_transform, to_absorbance
+from st_ds.domain.schemas import SpectralSignalMode
 from st_ds.i18n import pick_text, t
 from st_ds.io.dataset import SoilDataset
 from st_ds.signal.qc import SignalQCReport, evaluate_signal_qc
@@ -161,7 +162,16 @@ def plot_02_chemometric_pipeline_stages(
     idx = rng.choice(X_raw.shape[0], size=min(12, X_raw.shape[0]), replace=False)
 
     X_sub = X_raw[idx]
-    X_abs = to_absorbance(X_sub)
+    mode = arrays.records[0].spectrum.mode
+    if mode == SpectralSignalMode.REFLECTANCE:
+        X_abs = to_absorbance(X_sub)
+        raw_label = pick_text(config.lang, tr="Ham Yansıma", en="Raw Reflectance")
+        abs_title = pick_text(config.lang, tr="2) Görünür Absorbans: log10(1 / R)", en="2) Apparent Absorbance: log10(1 / R)")
+    else:
+        # Already absorbance, or detector counts for which log10(1 / R) has no meaning.
+        X_abs = X_sub
+        raw_label = mode.value
+        abs_title = pick_text(config.lang, tr=f"2) Dönüşüm uygulanmadı ({mode.value})", en=f"2) No conversion applied ({mode.value})")
     X_snv = snv_transform(X_abs)
     n_bands = X_raw.shape[1]
     if n_bands >= 3:
@@ -178,8 +188,8 @@ def plot_02_chemometric_pipeline_stages(
         sg_label_en = "4) Finite Difference 1st Deriv"
 
     stages = [
-        (pick_text(config.lang, tr="1) Ham Spektrum R(λ)", en="1) Raw Spectrum R(λ)"), X_sub, pick_text(config.lang, tr="Ham Yansıma", en="Raw Reflectance"), PALETTE["navy"]),
-        (pick_text(config.lang, tr="2) Görünür Absorbans: log10(1 / R)", en="2) Apparent Absorbance: log10(1 / R)"), X_abs, pick_text(config.lang, tr="Absorbans (AU)", en="Absorbance (AU)"), PALETTE["blue"]),
+        (pick_text(config.lang, tr="1) Ham Spektrum R(λ)", en="1) Raw Spectrum R(λ)"), X_sub, raw_label, PALETTE["navy"]),
+        (abs_title, X_abs, pick_text(config.lang, tr="Absorbans (AU)", en="Absorbance (AU)") if X_abs is not X_sub else raw_label, PALETTE["blue"]),
         (pick_text(config.lang, tr="3) Standart Normal Variate (SNV)", en="3) Standard Normal Variate (SNV)"), X_snv, pick_text(config.lang, tr="SNV Normalize", en="SNV Normalized"), PALETTE["teal"]),
         (pick_text(config.lang, tr=sg_label_tr, en=sg_label_en), X_sg, "dA / dλ", PALETTE["vermilion"]),
     ]
@@ -236,23 +246,25 @@ def plot_03_epo_moisture_suppression(
     """Plot 03: EPO / moisture suppression diagnostics comparing wet vs dry before/after projection."""
     wl = arrays.wavelengths_nm
     pipe = chem_pipeline
+    in_pipe = pipe if pipe is not None else ChemometricPipeline()
+    X_in = np.vstack([in_pipe.spectrum_input_values(r.spectrum) for r in arrays.records])
     X_wet: np.ndarray | None = None
     X_dry: np.ndarray | None = None
 
     if wet_dataset is not None and dry_dataset is not None and len(wet_dataset.records) > 0 and len(dry_dataset.records) > 0:
-        X_wet = np.vstack([np.asarray(r.spectrum.values, dtype=float) for r in wet_dataset.records])
-        X_dry = np.vstack([np.asarray(r.spectrum.values, dtype=float) for r in dry_dataset.records])
+        X_wet = np.vstack([in_pipe.spectrum_input_values(r.spectrum) for r in wet_dataset.records])
+        X_dry = np.vstack([in_pipe.spectrum_input_values(r.spectrum) for r in dry_dataset.records])
     else:
         scen_lower = np.array([s.lower() for s in arrays.moisture_scenarios])
         wet_mask = np.array(["wet" in s or "moist" in s or "nem" in s or "islak" in s for s in scen_lower])
         dry_mask = np.array(["dry" in s or "kuru" in s for s in scen_lower])
         if np.sum(wet_mask) >= 2 and np.sum(dry_mask) >= 2:
-            X_wet = arrays.spectra[wet_mask]
-            X_dry = arrays.spectra[dry_mask]
+            X_wet = X_in[wet_mask]
+            X_dry = X_in[dry_mask]
         elif np.all(np.isfinite(arrays.moisture_pct)) and len(arrays.records) >= 6:
             med_m = float(np.median(arrays.moisture_pct))
-            X_wet = arrays.spectra[arrays.moisture_pct >= med_m]
-            X_dry = arrays.spectra[arrays.moisture_pct < med_m]
+            X_wet = X_in[arrays.moisture_pct >= med_m]
+            X_dry = X_in[arrays.moisture_pct < med_m]
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.5, 5.2))
     fig.suptitle(
@@ -428,8 +440,9 @@ def plot_05_wavelength_correlation_matrix(
     X_sub = X[:, sel]
     wl_sub = wl[sel]
 
-    corr = np.corrcoef(X_sub, rowvar=False)
-    corr = np.nan_to_num(corr, nan=0.0)
+    # Constant bands have undefined correlation: they stay NaN (blank cells) rather than being drawn as r = 0.
+    with np.errstate(divide="ignore", invalid="ignore"):
+        corr = np.corrcoef(X_sub, rowvar=False)
 
     fig, (ax_heat, ax_soc) = plt.subplots(
         1,
@@ -470,11 +483,11 @@ def plot_05_wavelength_correlation_matrix(
         y_c = y - np.mean(y)
         X_c = X_m - np.mean(X_m, axis=0)
         denom = np.sqrt(np.sum(np.square(X_c), axis=0) * np.sum(np.square(y_c)))
-        r_vals = np.where(denom > 1e-12, np.sum(X_c * y_c[:, None], axis=0) / np.maximum(denom, 1e-12), 0.0)
+        r_vals = np.where(denom > 1e-12, np.sum(X_c * y_c[:, None], axis=0) / np.maximum(denom, 1e-12), np.nan)
         ax_soc.plot(wl, r_vals, color=PALETTE["navy"], linewidth=1.8)
         ax_soc.fill_between(wl, 0.0, r_vals, where=(r_vals >= 0), color=PALETTE["teal"], alpha=0.25, label=pick_text(config.lang, tr="Pozitif r", en="Positive r"))
         ax_soc.fill_between(wl, 0.0, r_vals, where=(r_vals < 0), color=PALETTE["vermilion"], alpha=0.25, label=pick_text(config.lang, tr="Negatif r", en="Negative r"))
-        peak_idx = int(np.argmax(np.abs(r_vals)))
+        peak_idx = int(np.argmax(np.nan_to_num(np.abs(r_vals), nan=-1.0)))
         ax_soc.scatter([wl[peak_idx]], [r_vals[peak_idx]], color=PALETTE["orange"], zorder=5, s=55)
         ax_soc.annotate(
             pick_text(config.lang, tr=f"Tepe: {wl[peak_idx]:.0f} nm\n(r={r_vals[peak_idx]:.2f})", en=f"Peak: {wl[peak_idx]:.0f} nm\n(r={r_vals[peak_idx]:.2f})"),
@@ -672,7 +685,7 @@ def plot_07_eis_or_covariate_matrix(
 
     if len(kept_cols) >= 2:
         mat = np.column_stack(kept_cols)
-        corr = np.nan_to_num(np.corrcoef(mat, rowvar=False), nan=0.0)
+        corr = np.corrcoef(mat, rowvar=False)
         im = ax_right.imshow(corr, cmap="RdBu_r", vmin=-1.0, vmax=1.0)
         fig.colorbar(im, ax=ax_right, fraction=0.046, pad=0.04).set_label("Pearson r")
         ax_right.set_xticks(np.arange(len(kept_names)))
@@ -685,7 +698,7 @@ def plot_07_eis_or_covariate_matrix(
                 ax_right.text(
                     c_i,
                     r_i,
-                    f"{val:.2f}",
+                    f"{val:.2f}" if np.isfinite(val) else "-",
                     ha="center",
                     va="center",
                     fontsize=7.3,

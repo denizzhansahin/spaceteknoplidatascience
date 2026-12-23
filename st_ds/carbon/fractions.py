@@ -64,8 +64,8 @@ class ProvisionalSoilClassification:
 
     label: str
     soc_pct: float
-    sic_pct: float
-    tc_pct: float
+    sic_pct: float | None
+    tc_pct: float | None
     taxonomy_version: str = PROVISIONAL_TAXONOMY_VERSION
     is_provisional: bool = True
     criteria: dict[str, Any] = field(default_factory=dict)
@@ -258,7 +258,7 @@ def partition_carbon(
 
 def classify_soil_provisional(
     soc: float,
-    sic: float = 0.0,
+    sic: float | None = 0.0,
     *,
     unit: str = "pct",
 ) -> ProvisionalSoilClassification:
@@ -269,10 +269,13 @@ def classify_soil_provisional(
     2. ``calcareous_mineral``: ``SOC < 2.0 %`` and ``SIC >= 2.0 %``
     3. ``humic_mineral``: ``2.0 <= SOC < 12.0 %``
     4. ``low_carbon_mineral``: ``SOC < 2.0 %`` and ``SIC < 2.0 %``
+
+    Pass ``sic=None`` when SIC is unknown. Classes 2 and 4 depend on SIC, so ``SOC < 2.0 %``
+    with unknown SIC raises ``SchemaError`` instead of assuming ``SIC = 0``.
     """
     soc_pct = UnitRegistry.to_canonical("carbon_concentration", soc, unit, validate_bounds=True)
-    sic_pct = UnitRegistry.to_canonical("carbon_concentration", sic, unit, validate_bounds=True)
-    tc_pct = float(soc_pct + sic_pct)
+    sic_pct = _convert_optional_carbon(sic, unit, "sic")
+    tc_pct = float(soc_pct + sic_pct) if sic_pct is not None else None
 
     if soc_pct >= 12.0:
         label = "organic_rich"
@@ -280,6 +283,11 @@ def classify_soil_provisional(
     elif soc_pct >= 2.0:
         label = "humic_mineral"
         rule = "2.0 <= soc_pct < 12.0"
+    elif sic_pct is None:
+        raise SchemaError(
+            "SIC is required to classify soils with SOC < 2.0 %; it is not assumed to be zero.",
+            details={"soc_pct": soc_pct},
+        )
     elif sic_pct >= 2.0:
         label = "calcareous_mineral"
         rule = "soc_pct < 2.0 and sic_pct >= 2.0"

@@ -50,7 +50,8 @@ RUNS_BASE="${STDS_RUNS_DIR:-$("$RESOLVED_PYTHON" -c "import json; print(json.loa
 ACTIVE_DPI="${STDS_DPI:-$("$RESOLVED_PYTHON" -c "import json; print(json.loads('''$SETTINGS_JSON''')['dpi'])")}"
 
 TIMESTAMP="$(date '+%Y%m%d_%H%M%S')"
-RUN_DIR="$REPO_ROOT/$RUNS_BASE/${TIMESTAMP}_full_run"
+[[ "$RUNS_BASE" = /* ]] || RUNS_BASE="$REPO_ROOT/$RUNS_BASE"
+RUN_DIR="$RUNS_BASE/${TIMESTAMP}_full_run"
 TARGET="${TARGET:-soc_pct}"
 MODEL="${MODEL:-auto}"
 FOLDS="${FOLDS:-3}"

@@ -13,7 +13,7 @@ from scipy import stats
 from st_ds.api.analyzer import BatchPredictionResult
 from st_ds.domain.schemas import PredictionReport
 from st_ds.i18n import pick_text, t
-from st_ds.training.metrics import compute_regression_metrics
+from st_ds.training.metrics import RegressionMetrics, compute_regression_metrics
 from st_ds.training.trainer import BenchmarkReport, ModelBenchmarkEntry
 from st_ds.uncertainty.conformal import compute_calibration_curve
 from st_ds.uncertainty.ood import OODBatchResult
@@ -25,6 +25,7 @@ from st_ds.visualization.base import (
     render_notice_figure,
     sanitize_label_map,
     save_figure,
+    select_display_values,
 )
 
 
@@ -45,6 +46,20 @@ class ModelPlotContext:
     fused_features: np.ndarray | None
     ood_batch: OODBatchResult | None
     conformal_calibrator: object | None
+    # "oof" | "external" | "in_sample" | "unavailable"; empty when the caller did not state it.
+    evaluation_basis: str = ""
+
+    def evaluation_note(self, lang: str | None = None) -> str | None:
+        """Localized statement of which data the displayed errors were measured on."""
+        return t(f"eval_{self.evaluation_basis}", lang) if self.evaluation_basis else None
+
+    def headline_metrics(self) -> tuple[str, RegressionMetrics | None]:
+        """Return (label, metrics) for summary cards; metrics are None when no honest estimate exists."""
+        label = "DIŞ TEST / EXTERNAL" if self.evaluation_basis == "external" else "OOF"
+        mask = np.isfinite(self.y_true) & np.isfinite(self.y_pred)
+        if self.evaluation_basis in ("in_sample", "unavailable") or int(np.sum(mask)) < 2:
+            return label, None
+        return label, compute_regression_metrics(self.y_true[mask], self.y_pred[mask])
 
 
 def _select_valid_predictions(ctx: ModelPlotContext) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -86,8 +101,9 @@ def plot_08_model_comparison_metrics(
     entries = [ctx.benchmark.entries[n] for n in names]
     rmses = [float(e.oof_metrics.rmse) for e in entries]
     maes = [float(e.oof_metrics.mae) for e in entries]
-    r2s = [float(e.oof_metrics.r2) if e.oof_metrics.r2 is not None else 0.0 for e in entries]
-    rpiqs = [float(e.oof_metrics.rpiq) if e.oof_metrics.rpiq is not None else 0.0 for e in entries]
+    r2s = [float(e.oof_metrics.r2) if e.oof_metrics.r2 is not None else np.nan for e in entries]
+    rpiqs = [float(e.oof_metrics.rpiq) if e.oof_metrics.rpiq is not None else np.nan for e in entries]
+    finite_r2s = [v for v in r2s if np.isfinite(v)]
 
     fig, axes = plt.subplots(1, 3, figsize=(14.5, 5.0))
     fig.suptitle(
@@ -117,17 +133,19 @@ def plot_08_model_comparison_metrics(
     colors_r2 = [PALETTE["teal"] if i == 0 else PALETTE["blue"] for i in range(len(names))]
     br2 = axes[1].bar(x, r2s, color=colors_r2, edgecolor="#FFFFFF")
     for bar, v in zip(br2, r2s):
-        axes[1].text(bar.get_x() + bar.get_width() / 2, max(v, 0.0) + 0.01, f"{v:.3f}", ha="center", va="bottom", fontsize=7.8)
+        label = f"{v:.3f}" if np.isfinite(v) else t("no_data", config.lang)
+        axes[1].text(bar.get_x() + bar.get_width() / 2, max(v, 0.0) + 0.01 if np.isfinite(v) else 0.01, label, ha="center", va="bottom", fontsize=7.8)
     axes[1].set_xticks(x)
     axes[1].set_xticklabels(names, rotation=24, ha="right", fontsize=8.2)
     axes[1].set_title(pick_text(config.lang, tr="Belirtme Katsayısı R² (Yüksek = Daha İyi)", en="Coefficient of Determination R² (Higher = Better)"))
     axes[1].set_ylabel("OOF R²")
-    axes[1].set_ylim(min(0.0, min(r2s) - 0.1), 1.12)
+    axes[1].set_ylim(min(0.0, min(finite_r2s, default=0.0) - 0.1), 1.12)
     axes[1].grid(True, axis="y", alpha=0.5)
 
     brp = axes[2].bar(x, rpiqs, color=PALETTE["orange"], edgecolor="#FFFFFF")
     for bar, v in zip(brp, rpiqs):
-        axes[2].text(bar.get_x() + bar.get_width() / 2, v + 0.04, f"{v:.2f}", ha="center", va="bottom", fontsize=7.8)
+        label = f"{v:.2f}" if np.isfinite(v) else t("no_data", config.lang)
+        axes[2].text(bar.get_x() + bar.get_width() / 2, v + 0.04 if np.isfinite(v) else 0.04, label, ha="center", va="bottom", fontsize=7.8)
     axes[2].set_xticks(x)
     axes[2].set_xticklabels(names, rotation=24, ha="right", fontsize=8.2)
     axes[2].set_title(pick_text(config.lang, tr="RPIQ = IQR / RMSE (Yüksek = Daha İyi)", en="RPIQ = IQR / RMSE (Higher = Better)"))
@@ -218,8 +236,9 @@ def plot_09_parity_and_ci90(
             label=f"{grp} (n={int(np.sum(gm))})",
         )
 
-    vmin = float(min(np.min(yt), np.min(lo)))
-    vmax = float(max(np.max(yt), np.max(hi)))
+    has_ci = np.isfinite(lo) & np.isfinite(hi)
+    vmin = float(np.nanmin(np.concatenate((yt, yp, lo))))
+    vmax = float(np.nanmax(np.concatenate((yt, yp, hi))))
     pad = max(0.1, 0.06 * (vmax - vmin))
     grid = np.linspace(vmin - pad, vmax + pad, 50)
     ax.plot(grid, grid, linestyle="--", color="#1A202C", linewidth=1.6, label=pick_text(config.lang, tr="1:1 İdeal Doğru", en="1:1 Ideal Line"))
@@ -228,16 +247,22 @@ def plot_09_parity_and_ci90(
         slope, intercept = np.polyfit(yt, yp, 1)
         ax.plot(grid, slope * grid + intercept, linestyle="-", color=PALETTE["vermilion"], linewidth=1.5, label=pick_text(config.lang, tr=f"Regresyon: y={slope:.2f}x+{intercept:.2f}", en=f"Regression: y={slope:.2f}x+{intercept:.2f}"))
 
-    coverage = float(np.mean((yt >= lo) & (yt <= hi)))
-    stats_box = (
-        f"n = {metrics.n_samples}\n"
-        f"R² = {metrics.r2:.3f}\n" if metrics.r2 is not None else f"n = {metrics.n_samples}\nR² = N/A\n"
-    ) + (
-        f"RMSE = {metrics.rmse:.3f}%\n"
-        f"MAE = {metrics.mae:.3f}%\n"
-        f"Bias = {metrics.bias:+.3f}%\n"
-        f"RPIQ = {metrics.rpiq:.2f}\n" if metrics.rpiq is not None else f"RMSE = {metrics.rmse:.3f}%\nBias = {metrics.bias:+.3f}%\n"
-    ) + pick_text(config.lang, tr=f"%90 CI Kapsamı = %{coverage * 100:.1f}", en=f"90% CI Coverage = {coverage * 100:.1f}%")
+    if np.any(has_ci):
+        coverage = float(np.mean((yt[has_ci] >= lo[has_ci]) & (yt[has_ci] <= hi[has_ci]))) * 100.0
+        coverage_line = pick_text(config.lang, tr=f"%90 CI Kapsamı = %{coverage:.1f}", en=f"90% CI Coverage = {coverage:.1f}%")
+    else:
+        coverage_line = pick_text(config.lang, tr="%90 CI = veri yok", en="90% CI = no data")
+    stats_box = "\n".join(
+        [
+            f"n = {metrics.n_samples}",
+            f"R² = {metrics.r2:.3f}" if metrics.r2 is not None else "R² = N/A",
+            f"RMSE = {metrics.rmse:.3f}%",
+            f"MAE = {metrics.mae:.3f}%",
+            f"Bias = {metrics.bias:+.3f}%",
+            f"RPIQ = {metrics.rpiq:.2f}" if metrics.rpiq is not None else "RPIQ = N/A",
+            coverage_line,
+        ]
+    )
 
     ax.text(
         0.04,
@@ -270,6 +295,7 @@ def plot_09_parity_and_ci90(
             en="1:1 parity line, linear trend fit, and calibrated 90% prediction intervals.",
         ),
         dataset_source=dataset_source,
+        subtitle=ctx.evaluation_note(config.lang),
     )
 
 
@@ -341,6 +367,7 @@ def plot_10_bland_altman(
             en="Mean bias and 95% limits of agreement between predicted and reference lab values.",
         ),
         dataset_source=dataset_source,
+        subtitle=ctx.evaluation_note(config.lang),
     )
 
 
@@ -438,6 +465,7 @@ def plot_11_residual_diagnostics_4panel(
             en="Residual vs predicted scatter, histogram, normal Q-Q test, and moisture scenario boxplot.",
         ),
         dataset_source=dataset_source,
+        subtitle=ctx.evaluation_note(config.lang),
     )
 
 
@@ -548,6 +576,7 @@ def plot_12_subgroup_error_heatmap(
             en="Model RMSE and systematic bias distribution across site and moisture/soil subgroups.",
         ),
         dataset_source=dataset_source,
+        subtitle=ctx.evaluation_note(config.lang),
     )
 
 
@@ -560,7 +589,7 @@ def plot_13_conformal_calibration_coverage(
 ) -> PlotArtifactRecord:
     """Plot 13: Conformal prediction nominal vs empirical coverage reliability diagram."""
     yt, yp, sd, _, _ = _select_valid_predictions(ctx)
-    if ctx.conformal_calibrator is None or yt.size < 5:
+    if ctx.conformal_calibrator is None or yt.size < 5 or ctx.evaluation_basis == "in_sample":
         return render_notice_figure(
             plots_dir,
             "13_conformal_kalibrasyon_kapsami",
@@ -570,8 +599,8 @@ def plot_13_conformal_calibration_coverage(
             category=t("cat_model", config.lang),
             notice_tr=pick_text(
                 config.lang,
-                tr="Conformal kalibratör veya yeterli kalibrasyon örneği bulunamadı.",
-                en="Conformal calibrator or sufficient calibration samples unavailable.",
+                tr="Kapsam ölçülemedi: kalibratör, yeterli örnek veya eğitimde kullanılmamış tahmin yok.",
+                en="Coverage not measurable: no calibrator, too few samples, or only training-data predictions.",
             ),
             dataset_source=dataset_source,
         )
@@ -629,6 +658,7 @@ def plot_13_conformal_calibration_coverage(
             en="Nominal vs empirical coverage rates and interval widths across confidence levels.",
         ),
         dataset_source=dataset_source,
+        subtitle=ctx.evaluation_note(config.lang),
     )
 
 
@@ -641,14 +671,25 @@ def plot_14_uncertainty_decomposition(
     dataset_source: str,
 ) -> PlotArtifactRecord:
     """Plot 14: Aleatoric vs Epistemic / Model Std decomposition & uncertainty vs error check."""
-    idx = np.arange(len(arrays.records))
     half_widths = 0.5 * (ctx.ci_upper - ctx.ci_lower)
+    if not np.any(np.isfinite(half_widths)):
+        return render_notice_figure(
+            plots_dir,
+            "14_belirsizlik_aleatoric_epistemic",
+            config=config,
+            plot_id="14_uncertainty_decomposition",
+            title=pick_text(config.lang, tr="14. Belirsizlik Ayrıştırması", en="14. Uncertainty Decomposition"),
+            category=t("cat_model", config.lang),
+            notice_tr=ctx.evaluation_note(config.lang)
+            or pick_text(config.lang, tr="Güven aralığı verisi yok.", en="No interval data."),
+            dataset_source=dataset_source,
+        )
     pred_sd = np.where(np.isfinite(ctx.pred_std), ctx.pred_std, half_widths / 1.645)
 
     # Separate heteroscedastic core std vs conformal inflation overhead
     conformal_margin = np.maximum(0.0, half_widths - pred_sd)
-    order = np.argsort(half_widths)[::-1]
-    top_n = min(30, order.size)
+    order = np.argsort(np.where(np.isfinite(half_widths), half_widths, -np.inf))[::-1]
+    top_n = min(30, int(np.sum(np.isfinite(half_widths))))
     sel = order[:top_n]
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.6, 5.2))
@@ -672,7 +713,7 @@ def plot_14_uncertainty_decomposition(
     ax1.grid(True, axis="y", alpha=0.5)
     ax1.legend(loc="upper right", fontsize=8.2)
 
-    valid = np.isfinite(ctx.y_true) & np.isfinite(ctx.y_pred)
+    valid = np.isfinite(ctx.y_true) & np.isfinite(ctx.y_pred) & np.isfinite(half_widths)
     if np.sum(valid) >= 3:
         abs_err = np.abs(ctx.y_pred[valid] - ctx.y_true[valid])
         hw_v = half_widths[valid]
@@ -685,7 +726,7 @@ def plot_14_uncertainty_decomposition(
         ax2.set_ylabel(pick_text(config.lang, tr="|Tahmin − Gerçek| (%)", en="|Pred − Obs| (%)"))
         ax2.legend(loc="upper left")
     else:
-        ax2.hist(half_widths, bins=12, color=PALETTE["teal"], edgecolor="#FFFFFF")
+        ax2.hist(half_widths[np.isfinite(half_widths)], bins=12, color=PALETTE["teal"], edgecolor="#FFFFFF")
         ax2.set_title(pick_text(config.lang, tr="%90 Conformal Yarı Genişlik Dağılımı", en="90% Conformal Half-Width Distribution"))
         ax2.set_xlabel(pick_text(config.lang, tr="Yarı Genişlik (%)", en="Half-Width (%)"))
         ax2.set_ylabel(pick_text(config.lang, tr="Örnek Sayısı", en="Sample Count"))
@@ -705,6 +746,7 @@ def plot_14_uncertainty_decomposition(
             en="Intrinsic model standard deviation, Conformal margin, and uncertainty-error calibration.",
         ),
         dataset_source=dataset_source,
+        subtitle=ctx.evaluation_note(config.lang),
     )
 
 
@@ -824,7 +866,7 @@ def plot_16_pca_3d_latent_space(
     tot_var = max(float(np.sum(np.square(s_vals))), 1e-12)
     exp_var = (np.square(s_vals[:3]) / tot_var) * 100.0
 
-    c_vals = np.where(np.isfinite(ctx.y_true), ctx.y_true, ctx.y_pred)
+    c_vals, value_source = select_display_values(ctx.y_true, ctx.y_pred, config.lang)
     fig = plt.figure(figsize=(11.0, 7.2))
     ax = fig.add_subplot(111, projection="3d")
     sc = ax.scatter(
@@ -838,7 +880,7 @@ def plot_16_pca_3d_latent_space(
         edgecolor="#FFFFFF",
     )
     cbar = fig.colorbar(sc, ax=ax, shrink=0.62, pad=0.08)
-    cbar.set_label(f"{ctx.target_name} (%)", fontsize=9.5)
+    cbar.set_label(f"{ctx.target_name} (%) — {value_source}", fontsize=9.5)
 
     ax.set_title(
         pick_text(

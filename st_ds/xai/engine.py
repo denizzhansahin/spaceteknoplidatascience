@@ -105,6 +105,9 @@ def _rank_subset(
     *,
     target_name: str,
 ) -> tuple[RankedFeature, ...]:
+    # Identical zero scores carry no ordering information; ranking them would invent an importance order.
+    if not any(float(scores[idx]) > 0.0 for idx in indices):
+        return ()
     ordered = sorted(indices, key=lambda idx: float(scores[idx]), reverse=True)
     return tuple(
         RankedFeature(
@@ -237,7 +240,9 @@ class SoilXAIEngine:
         top_cov = [
             idx for idx in sorted(cov_indices + derived_eis_indices, key=lambda i: float(scores[i]), reverse=True)[:3]
         ]
-        if top_spec and top_cov:
+        if not np.any(scores > 0.0):
+            cand_pairs = []
+        elif top_spec and top_cov:
             cand_pairs = [(si, ci) for si in top_spec for ci in top_cov]
         else:
             top_all = sorted(range(d), key=lambda i: float(scores[i]), reverse=True)[: min(4, d)]
@@ -262,6 +267,7 @@ class SoilXAIEngine:
             "artifact_id": artifact_id or "untracked",
             "feature_profile_id": feature_profile.profile_id if feature_profile is not None else "ad_hoc",
             "feature_schema_hash": feature_profile.schema_hash if feature_profile is not None else None,
+            "explanation_status": "ok" if np.any(scores > 0.0) else "no_local_sensitivity",
             "disclaimer": (
                 "Explanations report local model sensitivity, path attributions, and dataset HSIC "
                 "dependence within physical groups; they do not establish physical causality. "

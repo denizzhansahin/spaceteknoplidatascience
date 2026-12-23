@@ -77,6 +77,10 @@ def scenario_a_raw_soil_csv(work_dir: Path) -> None:
             "soc_pct": round(soc, 4),
             "sic_pct": round(sic, 4),
             "tc_pct": round(tc, 4),
+            # Laboratuvarda gerçekten kullanılan yöntem; boş bırakılırsa eğitim doğrulaması reddeder
+            "soc_method": "dry_combustion_acid_pretreated_iso10694",
+            "sic_method": "calcimeter_iso10693",
+            "tc_method": "dry_combustion_dumas_iso10694",
         }
         for w, val in zip(prof.wavelength_grid_nm, refl):
             row[f"wl_{w:.2f}nm"] = round(float(val), 6)
@@ -90,7 +94,7 @@ def scenario_a_raw_soil_csv(work_dir: Path) -> None:
     for j in range(4):
         row = dict(rows_train[j])
         row["sample_id"] = f"YENI_SAHA_{j + 1:02d}"
-        for drop_col in ("soc_pct", "sic_pct", "tc_pct"):
+        for drop_col in ("soc_pct", "sic_pct", "tc_pct", "soc_method", "sic_method", "tc_method"):
             row.pop(drop_col, None)
         rows_pred.append(row)
     pred_csv = work_dir / "yeni_saha_tahmin.csv"

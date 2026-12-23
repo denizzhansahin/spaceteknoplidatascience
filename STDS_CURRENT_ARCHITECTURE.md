@@ -254,7 +254,7 @@ SpaceTeknopoliDataScience/
 | `st_ds/visualization/suite.py` & `reporting/pdf_report.py` | 26 PNG/SVG, 5 CSV/MD tablo, Plotly 3D HTML, `index.html` pano ve çok sayfalı PDF motoru | `st_ds.visualization`, `st_ds.reporting` | `matplotlib`, `numpy`, `plotly` (opsiyonel), `st_ds.spatial` | Mevcut |
 | `st_ds/validation/release_checks.py` & `benchmarks/run_release_checks.py` | Holdout bilimsel kontrol, deterministik replay, hız/bellek profilleme | `st_ds.validation` | `tracemalloc`, `time`, `st_ds.*` | Mevcut |
 | `scripts/01..03_*.sh` | Otomatik bash boru hatları (veri üretimi, eğitim/değerlendirme, tam analiz) | Dış Betikler | `/opt/anaconda3/bin/python` veya `python3`, `st_ds.cli` | Mevcut |
-| `tests/` (17 test dosyası) | Unit (Faz 1–10 + `test_bugfix_regressions.py`), Contract (`test_artifact_security.py`) ve Integration (5 dosya) testleri | Test Paketi | `pytest`, `pandas`, `st_ds` | Mevcut (`116 passed` doğrulandı) |
+| `tests/` (19 test dosyası) | Unit (Faz 1–10 + `test_bugfix_regressions.py` + `test_audit_regressions.py`), Contract (`test_artifact_security.py`) ve Integration (6 dosya) testleri | Test Paketi | `pytest`, `pandas`, `st_ds` | Mevcut (`163 passed`, 22 Aralık 2026) |
 
 ---
 
@@ -281,7 +281,7 @@ SpaceTeknopoliDataScience/
 | **Plotly (`[viz]` extra)** | `>=5.20.0,<6.0` | İsteğe bağlı etkileşimli 3D HTML grafikleri (`plotly.graph_objects`, `ImportError` durumunda atlanır) | `st_ds/visualization/tables_and_dashboard.py` | Opsiyonel Kullanımda |
 | **Seaborn (`[viz]` extra)** | `>=0.13.0,<1.0` | `pyproject.toml` `[viz]` altında listelenmiş ancak **`st_ds/` kaynak kodunda import edilmemektedir** | `pyproject.toml` | Bildirilmiş ama kodda kullanılmıyor |
 | **PyArrow** | Tanımlı değil (`pyproject.toml`'da yok) | `save_dataset_parquet` / `load_dataset_parquet` tarafından `pd.DataFrame.to_parquet` / `read_parquet` için gereklidir | `st_ds/io/dataset.py` | Koşullu / Harici Bağımlılık |
-| **Pytest (`[dev]` extra)** | `>=8.3.0,<9.0` (doğrulanan: `8.3.4`) | Birim, sözleşme ve entegrasyon test koşucusu | `pyproject.toml`, `tests/` | Aktif (`116 passed` doğrulandı) |
+| **Pytest (`[dev]` extra)** | `>=8.3.0,<9.0` (doğrulanan: `8.3.4`) | Birim, sözleşme ve entegrasyon test koşucusu | `pyproject.toml`, `tests/` | Aktif (`163 passed` doğrulandı) |
 | **OpenCV / TensorFlow** | Yok | Kullanılmıyor | — | Projede Yok |
 
 ---
@@ -443,7 +443,7 @@ Aşağıda `st_ds` altındaki her ana modül kaynak koddan doğrulanmış sını
 3. **Sorumlulukları:** Split Conformal kalibrasyonu (`normalized` / `absolute`), güvenilirlik/kalibrasyon eğrisi, alt-grup kapsam raporu; büzülmeli (shrinkage) kovaryanslı Mahalanobis + k-NN uzaklığı + kovaryat/kategori zarf kontrolü; çoklu model/bootstrap yayılım ayrıştırması.
 4. **Sınıflar:** `ConformalConfig`, `UncertaintyInterval`, `CalibrationCurvePoint`, `CoverageReport`, `ConformalUncertaintyCalibrator`, `OODConfig`, `DomainEnvelope`, `OODSampleAssessment`, `OODBatchResult`, `OutOfDomainDetector`, `EnsembleSpreadResult`, `GroupedBootstrapEnsemble`.
 5. **Fonksiyonlar:** `fit_uncertainty_calibrator`, `predict_interval`, `compute_calibration_curve`, `evaluate_subgroup_coverage`, `detect_out_of_domain`, `estimate_ensemble_spread`, `predict_ensemble_distribution`.
-6. **Matematiksel Yöntemler:** Sonlu örnek Conformal kantili $\lceil (n+1)(1-\alpha)\rceil / n$; $\Sigma_s = (1-\lambda)\Sigma + \lambda \cdot \overline{\text{diag}(\Sigma)} I$ üzerinde Cholesky ile Mahalanobis uzaklığı; k-NN Öklid uzaklığı; epistemik (üyeler arası varyans) + aleatorik (ortalama tahmin varyansı) ayrıştırma.
+6. **Matematiksel Yöntemler:** Sonlu örnek Conformal sırası $\lceil (n+1)(1-\alpha)\rceil$; $\Sigma_s = (1-\lambda)\Sigma + \lambda \cdot \text{diag}(\Sigma) + 10^{-3} I$ üzerinde Cholesky ile Mahalanobis uzaklığı; k-NN Öklid uzaklığı; epistemik (üyeler arası varyans) + aleatorik (ortalama tahmin varyansı) ayrıştırma.
 7. **Bağlı Olduğu Modüller:** `numpy`, `scipy.linalg`, `st_ds.domain`.
 8. **Veri Girişleri:** OOF kalıntıları, birleşik öznitelik vektörleri `X_fused`, `Measurement` metadata'sı.
 9. **Veri Çıkışları:** `UncertaintyInterval` (`lower_bound`, `upper_bound`), `OODBatchResult` (`ood_score`, `confidence`, `status`, bayraklar).
@@ -501,7 +501,7 @@ Kaynak kodlardan birebir doğrulanan yöntem ve formüller:
 - **Sıcaklık Düzeltmeli EC (`st_ds/features/extractors.py`):**
   $$\text{EC}_{25} = \frac{\text{EC}}{1 + 0.02\,(T - 25)}$$
 - **Conformal Tahmin Aralığı (`st_ds/uncertainty/conformal.py`):**
-  Kalibrasyon uyumsuzluk skoru `normalized` modda $s_i = |y_i - \hat{y}_i| / \max(\hat{\sigma}_i, \sigma_{\min})$, `absolute` modda $s_i = |y_i - \hat{y}_i|$. Sonlu örnek düzeltmeli kantil düzeyi $q_{\text{level}} = \min\!\big(1.0, \frac{\lceil (n+1)(1-\alpha) \rceil}{n}\big)$.
+  Kalibrasyon uyumsuzluk skoru `normalized` modda $s_i = |y_i - \hat{y}_i| / \max(\hat{\sigma}_i, \sigma_{\min})$, `absolute` modda $s_i = |y_i - \hat{y}_i|$. Eşik, sıralı skorların $k = \lceil (n+1)(1-\alpha) \rceil$'inci değeridir; $k > n$ ise en büyük skor kullanılır ve `nominal_coverage = n/(n+1)` raporlanır.
 - **Alan Dışı (OOD) Mahalanobis (`st_ds/uncertainty/ood.py`):**
   $$\Sigma_s = (1 - \lambda)\Sigma + \lambda\,\overline{\operatorname{diag}(\Sigma)}\,I_d, \quad d_M(z) = \sqrt{(z - \mu)^\top \Sigma_s^{-1} (z - \mu)}$$
 - **XAI: Integrated Gradients, HSIC, Etkileşim (`st_ds/xai/`):**
@@ -570,7 +570,7 @@ Projede `BaseSoilRegressor` (`st_ds/models/base.py`) soyut taban sınıfından t
 
 1. **`PLSRRegressor`** (`plsr`, `linear_latent_variable`): Scikit-learn `PLSRegression` sarıcısı. İç grup/K-fold çapraz doğrulama ile `max_components=10` sınırına kadar optimum bileşen sayısını ($n_{\text{comp}}$) RMSE'ye göre seçer. Çoklu hedefte her hedef için ya ortak çok çıkışlı PLS ya da tekil/çoklu hedef matrisini destekler; belirsizlik kestirimi eğitim kalıntı standart sapmasından gelir.
 2. **`KernelRidgeRegressor`** (`kernel_ridge_rbf`, `kernel_method`): Saf NumPy + `scipy.linalg.cho_factor`/`cho_solve` ile yazılmış özel RBF Çekirdek Ridge Regresyonudur. İç CV ile $\alpha \in \{10^{-3}, 10^{-2}, 10^{-1}, 1.0, 10.0\}$ ve $\sigma$ (medyan çiftler arası Öklid uzaklığı ölçekleri $\{0.5, 1.0, 2.0\}$) ızgara araması yapar. Tahmin varyansını Gauss süreci arka-varyansı benzeri ifadeyle hesaplar: $\sigma^2(x_*) = \hat{\sigma}_\epsilon^2 + \tau^2 \max(0, 1 - k_*^\top (K + \alpha I)^{-1} k_*)$.
-3. **`RandomForestSoilRegressor`** (`random_forest`, `tree_ensemble`, opsiyonel): Scikit-learn `RandomForestRegressor` sarıcısı (`n_estimators=120` varsayılan). Tekil ağaç tahminlerinin ortalaması nokta tahmini, ağaçlar arası standart sapma belirsizliği verir.
+3. **`RandomForestSoilRegressor`** (`random_forest`, `tree_ensemble`, opsiyonel): Scikit-learn `RandomForestRegressor` sarıcısı (`n_estimators=150` varsayılan). Tekil ağaç tahminlerinin ortalaması nokta tahmini, ağaçlar arası standart sapma belirsizliği verir.
 4. **`LocalPLSRRegressor`** (`local_plsr_mbl`, `memory_based_local_learning`, opsiyonel): Bellek tabanlı yerel öğrenme (MBL). Her test örneği için eğitim setindeki en yakın `n_neighbors=20` komşuyu Öklid uzaklığıyla bulur, Gaussian ağırlıklandırma ($w_i = \exp(-d_i^2 / (2 s^2))$) uygulayarak örnek başına yerel bir `PLSRegression` eğitir; komşu kalıntı yayılımından std üretir.
 5. **`STSoilHybridNetRegressor` / `STSoilHybridNet`** (`st_soil_hybrid_net`, `deep_hybrid_neural_net`, deneysel/opsiyonel):
    - **Mimari:** İki ayrı doğrusal + `LayerNorm` + `SiLU` + `Dropout` + `_ResidualDenseBlock` kodlayıcısı (`spectral_encoder`: `n_spectral` -> `spectral_hidden_dim=64`, `covariate_encoder`: `n_covariates` -> `covariate_hidden_dim=32`; kovaryat sayısı 0 ise sıfır tensörü ile güvenli çalışma). Birleştirilen 96 boyutlu gizli vektör `fusion_backbone` (`fusion_hidden_dim=64`) içinden geçer ve şu başlıklara ayrılır:

@@ -7,6 +7,7 @@ Ambiguous, missing, or unknown units raise UnitError (Fail-Closed).
 from __future__ import annotations
 
 import math
+from numbers import Real
 from dataclasses import dataclass
 from typing import Callable
 
@@ -184,6 +185,7 @@ class UnitRegistry:
             "hz": lambda v: v,
             "khz": lambda v: v * 1e3,
             "mhz": lambda v: v * 1e6,
+            "millihertz": lambda v: v * 1e-3,
         },
         "bulk_density": {
             "g/cm3": lambda v: v,
@@ -248,7 +250,7 @@ class UnitRegistry:
                 details={"quantity_type": quantity_type, "supported": list(cls.SPECS.keys())},
             )
 
-        if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+        if value is None or isinstance(value, bool) or not isinstance(value, Real):
             raise SchemaError(
                 f"Value for '{quantity_type}' must be a finite real number.",
                 details={"quantity_type": quantity_type, "value": value},
@@ -268,6 +270,13 @@ class UnitRegistry:
                 unit_key = "milliohm"
             elif raw_unit in ("MΩ", "MOhm", "MOhms"):
                 unit_key = "megaohm"
+        elif quantity_type == "frequency" and isinstance(unit, str) and unit.strip() == "mHz":
+            unit_key = "millihertz"
+        elif quantity_type == "ec" and isinstance(unit, str) and unit.strip().startswith("M"):
+            raise UnitError(
+                f"Ambiguous EC unit '{unit}': 'M' means mega; use 'mS/cm' or 'mS/m' for millisiemens.",
+                details={"received_unit": unit},
+            )
         converters = cls._CONVERTERS[quantity_type]
         if unit_key not in converters:
             raise UnitError(

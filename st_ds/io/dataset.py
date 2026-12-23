@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -24,6 +25,7 @@ from st_ds.domain.instrument import BUILTIN_PROFILES, InstrumentProfile
 from st_ds.domain.quality import QualityFlag, QualityMetadata, QualityStatus
 from st_ds.domain.schemas import (
     CovariateSet,
+    DATASET_SOURCES,
     DatasetSourceType,
     DepthInterval,
     EISMeasurement,
@@ -32,6 +34,7 @@ from st_ds.domain.schemas import (
     SpatialCoordinates,
     SpectralSignalMode,
     Spectrum,
+    utc_now_iso,
 )
 
 
@@ -47,7 +50,7 @@ class DatasetManifest:
     n_unique_sites: int
     schema_version: str
     sha256_hash: str
-    created_utc: str = "2026-11-12T00:00:00Z"
+    created_utc: str = field(default_factory=utc_now_iso)
     description: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -81,9 +84,9 @@ class SoilDataset:
             raise SchemaError("SoilDataset.dataset_id cannot be empty.")
         if len(self.records) == 0:
             raise SchemaError("SoilDataset.records cannot be empty.")
-        if self.dataset_source not in ("real_lab", "synthetic"):
+        if self.dataset_source not in DATASET_SOURCES:
             raise SchemaError(
-                f"Invalid dataset_source '{self.dataset_source}'. Must be 'real_lab' or 'synthetic'."
+                f"Invalid dataset_source '{self.dataset_source}'. Must be one of {DATASET_SOURCES}."
             )
 
         # Enforce strict source isolation (Section 31: prevent mixing synthetic with real_lab)
@@ -237,6 +240,20 @@ def generate_data_quality_report(dataset: SoilDataset) -> dict[str, Any]:
     }
 
 
+def collect_reference_methods(records: Sequence[Measurement]) -> dict[str, str]:
+    """Summarize the laboratory methods actually recorded for each carbon label."""
+    if records and all(r.dataset_source == "synthetic" for r in records):
+        return {t: "synthetic_generator (no laboratory analysis)" for t in ("soc_pct", "sic_pct", "tc_pct")}
+    out: dict[str, str] = {}
+    for target, attr in (("soc_pct", "soc_method"), ("sic_pct", "sic_method"), ("tc_pct", "tc_method")):
+        refs = [r.reference for r in records if r.reference is not None and r.reference.get_target(target) is not None]
+        if not refs:
+            continue
+        methods = {getattr(ref, attr) or "unknown" for ref in refs}
+        out[target] = "; ".join(sorted(methods))
+    return out
+
+
 def build_dataset_card(dataset: SoilDataset) -> dict[str, Any]:
     """Build a structured Dataset Card summarizing lineage, coverage, and limitations (Section 31)."""
     dq = generate_data_quality_report(dataset)
@@ -356,7 +373,9 @@ def measurement_from_dict(item: Mapping[str, Any]) -> Measurement:
         qual_d = item.get("quality", {})
         quality = QualityMetadata(
             status=QualityStatus(qual_d.get("status", "ok")),
-            quality_score=float(qual_d.get("quality_score", 1.0)),
+            quality_score=(
+                float(qual_d["quality_score"]) if qual_d.get("quality_score") is not None else None
+            ),
             flags=[QualityFlag(f) for f in qual_d.get("flags", [])],
             rejected_bands=list(qual_d.get("rejected_bands", [])),
             rejected_shots_count=int(qual_d.get("rejected_shots_count", 0)),
@@ -422,6 +441,25 @@ def _dataset_to_dataframe(dataset: SoilDataset) -> tuple[pd.DataFrame, list[str]
         }
     )
 
+    dropped = [
+        name
+        for name, is_used in (
+            ("valid_mask", any(not np.all(r.spectrum.valid_mask) for r in dataset.records)),
+            ("saturation_flags", any(np.any(r.spectrum.saturation_flags) for r in dataset.records)),
+            ("eis", any(r.covariates.eis is not None for r in dataset.records)),
+            (
+                "bulk_density_uncertainty_g_cm3",
+                any(r.covariates.bulk_density_uncertainty_g_cm3 is not None for r in dataset.records),
+            ),
+            ("quality", any(r.quality.flags or r.quality.notes for r in dataset.records)),
+        )
+        if is_used
+    ]
+    if dropped:
+        warnings.warn(
+            f"Tabular export cannot store {dropped}; use save_dataset_json to keep them.", UserWarning, stacklevel=3
+        )
+
     for r in dataset.records:
         if r.spectrum.values.ndim != 1:
             raise SchemaError("Tabular export requires 1D aggregated spectra; use JSON for 2D multi-shot LIBS.")
@@ -469,6 +507,39 @@ def _dataset_to_dataframe(dataset: SoilDataset) -> tuple[pd.DataFrame, list[str]
     return pd.DataFrame(rows), wl_cols, custom_cols
 
 
+REQUIRED_TEXT_COLUMNS: tuple[str, ...] = (
+    "sample_id",
+    "site_id",
+    "timestamp_utc",
+    "instrument_id",
+    "instrument_profile_id",
+    "calibration_id",
+    "dataset_source",
+)
+_TEXT_COLUMN_DTYPES: dict[str, type] = {
+    name: str for name in (*REQUIRED_TEXT_COLUMNS, "session_id", "replicate_id", "moisture_scenario")
+}
+
+
+def _check_required_text_columns(df: pd.DataFrame) -> None:
+    """Reject missing identifiers instead of turning them into the literal string 'nan'."""
+    missing_cols = [c for c in REQUIRED_TEXT_COLUMNS if c not in df.columns]
+    if missing_cols:
+        raise SchemaError(
+            f"Tabular dataset is missing required column(s): {missing_cols}.",
+            details={"missing_columns": missing_cols},
+        )
+    for col in REQUIRED_TEXT_COLUMNS:
+        blank = df[col].isna() | (df[col].astype(str).str.strip() == "")
+        if blank.any():
+            # +2: one for the header line, one for 1-based numbering
+            rows = [int(i) + 2 for i in np.flatnonzero(blank.to_numpy())[:10]]
+            raise SchemaError(
+                f"Column '{col}' is empty in {int(blank.sum())} row(s); first file line(s): {rows}.",
+                details={"column": col, "lines": rows, "n_empty": int(blank.sum())},
+            )
+
+
 def _dataframe_to_dataset(
     df: pd.DataFrame,
     *,
@@ -497,6 +568,8 @@ def _dataframe_to_dataset(
         if col not in ("soc_pct", "sic_pct", "tc_pct") and col in df.columns
     ]
 
+    _check_required_text_columns(df)
+
     records: list[Measurement] = []
     for _, row in df.iterrows():
         spec_vals = np.asarray([float(row[c]) for c in spec_cols], dtype=float)
@@ -505,7 +578,7 @@ def _dataframe_to_dataset(
             wavelength_grid_nm=wl_grid,
             channel_ids=ch_ids,
             mode=mode,
-            replicate_id=str(row.get("replicate_id", "rep_1")),
+            replicate_id=_opt_str(row.get("replicate_id")) or "rep_1",
         )
         covariates = CovariateSet(
             ph=_opt_float(row.get("ph")),
@@ -534,9 +607,9 @@ def _dataframe_to_dataset(
                 soc_pct=soc,
                 sic_pct=sic,
                 tc_pct=tc,
-                soc_method=_opt_str(row.get("soc_method")) or "dry_combustion_acid_pretreated_iso10694",
-                sic_method=_opt_str(row.get("sic_method")) or "calcimeter_iso10693",
-                tc_method=_opt_str(row.get("tc_method")) or "dry_combustion_dumas_iso10694",
+                soc_method=_opt_str(row.get("soc_method")),
+                sic_method=_opt_str(row.get("sic_method")),
+                tc_method=_opt_str(row.get("tc_method")),
                 soil_class_id=cls_id,
                 soil_class_name=_opt_str(row.get("soil_class_name")),
                 custom_targets=custom_targets,
@@ -548,23 +621,30 @@ def _dataframe_to_dataset(
             if lat is not None and lon is not None
             else None
         )
+        depth_top = _opt_float(row.get("depth_top_cm"))
+        depth_bottom = _opt_float(row.get("depth_bottom_cm"))
+        quality = QualityMetadata()
+        if depth_top is None or depth_bottom is None:
+            depth_top = 0.0 if depth_top is None else depth_top
+            depth_bottom = 30.0 if depth_bottom is None else depth_bottom
+            quality.notes.append(
+                f"Sampling depth was not fully specified; assumed {depth_top:g}-{depth_bottom:g} cm."
+            )
         records.append(
             Measurement(
                 sample_id=str(row["sample_id"]),
                 site_id=str(row["site_id"]),
-                session_id=str(row.get("session_id", "session_1")),
+                session_id=_opt_str(row.get("session_id")) or "session_1",
                 timestamp_utc=str(row["timestamp_utc"]),
                 instrument_id=str(row["instrument_id"]),
                 instrument_profile_id=str(row["instrument_profile_id"]),
                 calibration_id=str(row["calibration_id"]),
                 soil_texture_class=_opt_str(row.get("soil_texture_class")),
                 sample_preparation=_opt_str(row.get("sample_preparation")) or "air_dried_sieved_2mm",
-                moisture_scenario=str(row.get("moisture_scenario", "dry")),  # type: ignore[arg-type]
+                moisture_scenario=_opt_str(row.get("moisture_scenario")) or "dry",  # type: ignore[arg-type]
                 dataset_source=str(row["dataset_source"]),  # type: ignore[arg-type]
-                depth_interval=DepthInterval(
-                    float(row.get("depth_top_cm", 0.0)),
-                    float(row.get("depth_bottom_cm", 30.0)),
-                ),
+                depth_interval=DepthInterval(depth_top, depth_bottom),
+                quality=quality,
                 coordinates=coords,
                 spectrum=spectrum,
                 covariates=covariates,
@@ -610,7 +690,8 @@ def load_dataset_csv(
     """Load a SoilDataset from a CSV file and its companion `.meta.json` sidecar (or explicit profile)."""
     csv_path = Path(path)
     sidecar = csv_path.with_suffix(csv_path.suffix + ".meta.json")
-    df = pd.read_csv(csv_path)
+    # Identifiers stay text: numeric inference would turn '001' into 1 and merge distinct samples.
+    df = pd.read_csv(csv_path, dtype=_TEXT_COLUMN_DTYPES)
 
     custom_cols: list[str] = list(target_columns or ())
     if sidecar.exists():

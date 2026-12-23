@@ -44,7 +44,10 @@ class ConformalConfig:
 
 @dataclass(frozen=True)
 class UncertaintyInterval:
-    """Coverage-calibrated prediction interval with aleatoric/epistemic decomposition."""
+    """Coverage-calibrated prediction interval with aleatoric/epistemic decomposition.
+
+    `nominal_coverage` is the guaranteed level; it is below `1 - alpha` when calibration samples are too few.
+    """
 
     point_prediction: np.ndarray
     lower_bound: np.ndarray
@@ -153,7 +156,17 @@ class ConformalUncertaintyCalibrator:
         return self
 
     def quantile_for(self, alpha: float | None = None) -> float:
-        """Compute finite-sample conformal quantile at level (1 - alpha)."""
+        """Return the ceil((n+1)(1-alpha))-th smallest nonconformity score (largest score if n is too small)."""
+        rank, _ = self._rank_and_coverage(alpha)
+        assert self.nonconformity_scores_ is not None
+        return float(self.nonconformity_scores_[rank - 1])
+
+    def _rank_and_coverage(self, alpha: float | None = None) -> tuple[int, float]:
+        """Return the 1-based conformal rank and the coverage it can actually guarantee.
+
+        n calibration scores can guarantee at most n / (n + 1). When the requested level is
+        higher, the largest score is used and the lower attainable coverage is reported.
+        """
         if not self._is_fitted or self.nonconformity_scores_ is None:
             raise CalibrationError(
                 "ConformalUncertaintyCalibrator must be fitted before querying quantiles."
@@ -163,8 +176,10 @@ class ConformalUncertaintyCalibrator:
             raise SchemaError(f"alpha must lie strictly in (0, 1), got {eff_alpha}.")
 
         n = self.n_calibration_samples_
-        q_level = min(1.0, float(np.ceil((n + 1) * (1.0 - eff_alpha)) / n))
-        return float(np.quantile(self.nonconformity_scores_, q_level, method="higher"))
+        rank = max(1, int(np.ceil((n + 1) * (1.0 - eff_alpha) - 1e-9)))
+        if rank > n:
+            return n, float(n / (n + 1))
+        return rank, 1.0 - eff_alpha
 
     def predict_interval(
         self,
@@ -186,6 +201,7 @@ class ConformalUncertaintyCalibrator:
 
         eff_alpha = self.config.default_alpha if alpha is None else float(alpha)
         q = self.quantile_for(eff_alpha)
+        _, attained_coverage = self._rank_and_coverage(eff_alpha)
 
         if self.config.method == "normalized":
             if pred_std is None:
@@ -212,7 +228,7 @@ class ConformalUncertaintyCalibrator:
             lower_bound=lower,
             upper_bound=upper,
             half_width=half_width,
-            nominal_coverage=1.0 - eff_alpha,
+            nominal_coverage=attained_coverage,
             alpha=eff_alpha,
             conformal_quantile_q=q,
             aleatoric_std=alea,

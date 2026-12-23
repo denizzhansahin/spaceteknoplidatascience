@@ -62,7 +62,7 @@ Benzersiz Satır Anahtarı = (sample_id, replicate_id, moisture_scenario)
 | `instrument_id` | `str` | **Evet** | **Evet** | Fiziksel cihaz seri/birim kimliği (ör. `"field_probe_01"`). |
 | `instrument_profile_id` | `str` | **Evet** | **Evet** | Cihaz dalga boyu şeması kimliği (ör. `"visnir_24ch_v1"` veya özel `"gida_nir_12ch"`). Kayıt ile profil kimliği birebir eşleşmelidir. |
 | `calibration_id` | `str` | **Evet** | **Evet** | Radyometrik kalibrasyon sürümü (ör. `"cal_2026_11_v1"`). |
-| `dataset_source` | `str` | **Evet** | **Evet** | Sadece **`"real_lab"`** veya **`"synthetic"`** olabilir. Aynı dosya/veri setinde bu iki değer asla karıştırılamaz. |
+| `dataset_source` | `str` | **Evet** | **Evet** | **`"real_lab"`** (laboratuvar ölçümü), **`"real_device"`** (saha cihazı ölçümü) veya **`"synthetic"`** olabilir. Aynı dosya/veri setinde farklı değerler karıştırılamaz. |
 | `session_id` | `str` | Opsiyonel | Opsiyonel | Varsayılan: `"session_1"`. Oturum bazlı hata dilimlemesi için. |
 | `replicate_id` | `str` | Opsiyonel | Opsiyonel | Varsayılan: `"rep_1"`. Tekrar taramalarını ayırmak için (`rep_1`, `rep_2`). |
 | `moisture_scenario` | `str` | Opsiyonel | Opsiyonel | Yalnızca `"dry"`, `"wet"` veya `"field_moist"` (varsayılan `"dry"`). EPO içindeki wet/dry eşlemesi bunu kullanır. |
@@ -101,11 +101,15 @@ Eksik bırakıldıklarında (`NaN` / `None` / boş hücre) eğitim katında öğ
 | `soc_pct` | `float / null` | `% w/w` (kuru baz) | `[0.0, 60.0]` | Toprak Organik Karbonu. `g/kg`, `ppm` vb. veriler Python'da `SoilReference.from_units(..., unit="g/kg")` ile çevrilebilir. |
 | `sic_pct` | `float / null` | `% w/w` (kuru baz) | `[0.0, 60.0]` | Toprak İnorganik Karbonu. `--no-require-sic` ile opsiyonel yapılabilir; `--multi-target` ile ortak eğitilir. |
 | `tc_pct` | `float / null` | `% w/w` (kuru baz) | `[0.0, 60.0]` | Toplam Karbon. Verilmezse ve `soc_pct` + `sic_pct` varsa `TC = SOC + SIC` otomatik türetilir; 3'ü de varsa `|TC - (SOC + SIC)| <= 0.05%` kapatma kuralı denetlenir. |
-| `soc_method`, `sic_method`, `tc_method` | `str / null` | — | — | Laboratuvar metodu (ör. `"dry_combustion_acid_pretreated_iso10694"`). Toprak eğitiminde varsayılan atanır. |
+| `soc_method`, `sic_method`, `tc_method` | `str / null` | — | — | Laboratuvar metodu (ör. `"dry_combustion_acid_pretreated_iso10694"`). Boşsa boş kalır (varsayılan yöntem **atanmaz**); model kartında `unknown` yazar ve `dataset validate --for-training` hata verir. |
 | `soil_class_id`, `soil_class_name` | `int / str` | — | — | Opsiyonel toprak sınıf etiketi. |
 | **Özel Hedef Kolonu** (ör. `protein_pct`, `pm25_ugm3`) | `float / null` | Serbest (ör. `%`, `µg/m³`) | Sonlu sayı (`np.isfinite`) | **Toprak dışı veya özel hedef!** `SoilReference.custom_targets` içine ve ham CSV sütunu olarak eklenip `--target <kolon_adi>` ile eğitilebilir. |
 
 ---
+
+**Eksik değer kuralları (CSV/Parquet):** `sample_id`, `site_id`, `timestamp_utc`, `instrument_id`, `instrument_profile_id`, `calibration_id`, `dataset_source` boş olamaz; boş satır numarasıyla hata verilir. Kimlikler metin olarak okunur (`001` korunur). Derinlik boşsa `0-30 cm` varsayılır ve kayda kalite notu düşülür. CSV/Parquet `valid_mask`, `saturation_flags`, EIS, hacim ağırlığı belirsizliği ve kalite notlarını saklayamaz (uyarı verilir); bunlar için JSON kullanın.
+
+**Sinyal türü:** `reflectance` ve `absorbance` desteklenir (soğurma ikinci kez dönüştürülmez). `use_absorbance=True` hattına ham sayım (`raw_intensity`, `libs_emission`) verilirse hata alınır. `valid_mask=False` bantların değeri kullanılmaz; komşu bantlardan tamamlanır ve `interpolated_bands` uyarısı eklenir.
 
 ## A.4. Spektral Bant Sütunları (`wl_{nm:.2f}nm`) ve Yerleşik/Özel Cihaz Profilleri
 
@@ -210,7 +214,7 @@ Supported formats:
 
 ## B.2. Complete Column & Data Type Specification
 
-- **Mandatory Identifiers (`str`):** `sample_id`, `site_id` (unique groups required for grouped CV training), `timestamp_utc` (ISO-8601 UTC), `instrument_id`, `instrument_profile_id`, `calibration_id`, `dataset_source` (`"real_lab"` or `"synthetic"` — never mix inside one dataset).
+- **Mandatory Identifiers (`str`):** `sample_id`, `site_id` (unique groups required for grouped CV training), `timestamp_utc` (ISO-8601 UTC), `instrument_id`, `instrument_profile_id`, `calibration_id`, `dataset_source` (`"real_lab"`, `"real_device"` or `"synthetic"` — never mix inside one dataset).
 - **Optional Lineage (`str`):** `session_id` (`"session_1"`), `replicate_id` (`"rep_1"`), `moisture_scenario` (`"dry" | "wet" | "field_moist"`), `sample_preparation`, `soil_texture_class`.
 - **Depth & GPS (`float`):** `depth_top_cm` (`0..500`, `bottom > top`), `depth_bottom_cm`, `lat` (`-90..90`), `lon` (`-180..180`), `crs_epsg` (`"EPSG:4326"`). Spatial Kriging (Plots 22–23) requires at least `8` distinct `(lon, lat)` pairs.
 - **Covariates (`float`, nullable):** `ph` (`2..12`), `moisture_volumetric_pct` (`0..100`), `moisture_gravimetric_pct` (`0..200`), `temperature_c` (`-40..85`), `ec_ds_m` (`0..200`), `bulk_density_g_cm3` (`0.2..2.65`, mandatory for carbon stock; never silently imputed), `coarse_fragments_fraction` (`0..0.99`).

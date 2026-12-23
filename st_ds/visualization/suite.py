@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, field
+import warnings
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -15,10 +16,12 @@ from st_ds.api.analyzer import BatchPredictionResult, STSoilAnalyzer
 from st_ds.artifact.bundle import LoadedArtifact, collect_dependency_versions
 from st_ds.chemometrics.pipeline import ChemometricPipeline, PreprocessConfig
 from st_ds.config import resolve_lang
+from st_ds.domain.errors import SchemaError, STDSError
 from st_ds.domain.instrument import get_builtin_profile
 from st_ds.domain.schemas import ArtifactMetadata, PredictionReport
 from st_ds.features.fusion import FeatureFusionConfig, FeatureFusionPipeline
 from st_ds.io.dataset import SoilDataset
+from st_ds.models.base import fit_with_optional_groups
 from st_ds.models.hybrid_net import STSoilHybridNetRegressor
 from st_ds.reporting import generate_analysis_pdf_report
 from st_ds.training.splits import GroupedSplitBuilder
@@ -37,6 +40,7 @@ from st_ds.visualization.base import (
     TableArtifactRecord,
     VisualizationConfig,
     extract_dataset_arrays,
+    select_display_values,
 )
 from st_ds.visualization.model_plots import ModelPlotContext, generate_model_plots
 from st_ds.visualization.science_plots import compute_spatial_kriging_bundle, generate_science_plots
@@ -68,6 +72,8 @@ class VisualizationReport:
     interactive_3d_html: tuple[dict[str, str], ...] = field(default_factory=tuple)
     pdf_report_path: str | None = None
     lang: str = "tr"
+    evaluation_basis: str = ""
+    skipped_steps: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -82,6 +88,8 @@ class VisualizationReport:
             "dataset_id": self.dataset_id,
             "dataset_source": self.dataset_source,
             "target_name": self.target_name,
+            "evaluation_basis": self.evaluation_basis,
+            "skipped_steps": list(self.skipped_steps),
             "n_plots": self.n_plots,
             "n_3d_plots": self.n_3d_plots,
             "n_tables": self.n_tables,
@@ -91,30 +99,60 @@ class VisualizationReport:
         }
 
 
+def _session_preprocess_config(
+    wet_dataset: SoilDataset | None,
+    dry_dataset: SoilDataset | None,
+) -> PreprocessConfig:
+    """Preprocessing shared by the benchmark and the in-memory model, so OOF scores describe that model."""
+    has_epo_pairs = bool(wet_dataset is not None and dry_dataset is not None and wet_dataset.records and dry_dataset.records)
+    return PreprocessConfig(suppression_mode="epo" if has_epo_pairs else "none", epo_q=2)
+
+
+def _overlaps_training_data(loaded: LoadedArtifact, dataset: SoilDataset, X_fused: np.ndarray) -> bool:
+    """Return True when any record was used to train the artifact.
+
+    The dataset hash catches the identical file; comparing feature rows also catches subsets and re-exports.
+    """
+    if loaded.metadata.dataset_hash == dataset.compute_sha256():
+        return True
+    train_rows = [loaded.background_features]
+    ood = loaded.ood_detector
+    if ood is not None and ood.z_train_ is not None:
+        train_rows.append(ood.z_train_ * ood.feature_std_[None, :] + ood.feature_mean_[None, :])
+    for rows in train_rows:
+        if rows is None or rows.ndim != 2 or rows.shape[1] != X_fused.shape[1]:
+            continue
+        for x in X_fused:
+            if np.any(np.all(np.abs(rows - x[None, :]) <= 1e-6, axis=1)):
+                return True
+    return False
+
+
 def _run_benchmark_if_feasible(
     dataset: SoilDataset,
     *,
     config: VisualizationConfig,
     wet_dataset: SoilDataset | None = None,
     dry_dataset: SoilDataset | None = None,
+    preprocess_config: PreprocessConfig | None = None,
+    skipped: list[str] | None = None,
 ) -> BenchmarkReport | None:
-    """Run grouped cross-validation benchmark when sufficient sites and finite labels exist."""
+    """Run grouped cross-validation benchmark when sufficient sites and finite labels exist.
+
+    `preprocess_config` defaults to the in-memory session settings; pass the artifact's own settings to
+    evaluate an existing artifact. Reasons for not running are appended to `skipped`.
+    """
+    skipped = skipped if skipped is not None else []
     n_sites = len(dataset.unique_site_ids)
     if n_sites < 2 or len(dataset.records) < 8:
+        skipped.append(f"benchmark: needs >= 2 sites and >= 8 records (got {n_sites} and {len(dataset.records)})")
         return None
     try:
-        y_vals = _extract_target_vector(dataset.records, config.target_name)
-    except Exception:
-        return None
-    if not np.all(np.isfinite(y_vals)):
+        _extract_target_vector(dataset.records, config.target_name)
+    except SchemaError as exc:
+        skipped.append(f"benchmark: {exc}")
         return None
 
-    has_epo_pairs = (
-        wet_dataset is not None
-        and dry_dataset is not None
-        and len(wet_dataset.records) > 0
-        and len(dry_dataset.records) > 0
-    )
     fusion_cfg = (
         FeatureFusionConfig(covariate_names=config.covariate_names)
         if config.covariate_names is not None
@@ -122,10 +160,7 @@ def _run_benchmark_if_feasible(
     )
     t_cfg = TrainerConfig(
         target_name=config.target_name,
-        preprocess_config=PreprocessConfig(
-            suppression_mode="epo" if has_epo_pairs else "none",
-            epo_q=2,
-        ),
+        preprocess_config=preprocess_config or _session_preprocess_config(wet_dataset, dry_dataset),
         fusion_config=fusion_cfg,
         hybrid_epochs=25,
         seed=config.seed,
@@ -136,13 +171,18 @@ def _run_benchmark_if_feasible(
         n_splits=min(config.n_folds, n_sites),
         group_by="site_id",
     )
-    return trainer.run_benchmark(
-        dataset,
-        split_folds=folds,
-        include_optional_models=config.include_optional_models,
-        wet_dataset=wet_dataset,
-        dry_dataset=dry_dataset,
-    )
+    try:
+        return trainer.run_benchmark(
+            dataset,
+            split_folds=folds,
+            include_optional_models=config.include_optional_models,
+            wet_dataset=wet_dataset,
+            dry_dataset=dry_dataset,
+        )
+    except STDSError as exc:
+        skipped.append(f"benchmark: {exc}")
+        warnings.warn(f"Cross-validated benchmark could not run: {exc}", UserWarning, stacklevel=2)
+        return None
 
 
 def _build_in_memory_analyzer(
@@ -154,9 +194,7 @@ def _build_in_memory_analyzer(
     dry_dataset: SoilDataset | None = None,
 ) -> STSoilAnalyzer:
     """Train a temporary in-memory LoadedArtifact when no saved artifact bundle was supplied."""
-    pre_cfg = PreprocessConfig(
-        suppression_mode="epo" if (wet_dataset is not None and dry_dataset is not None) else "none"
-    )
+    pre_cfg = _session_preprocess_config(wet_dataset, dry_dataset)
     fusion_cfg = (
         FeatureFusionConfig(covariate_names=config.covariate_names)
         if config.covariate_names is not None
@@ -169,7 +207,7 @@ def _build_in_memory_analyzer(
         hybrid_epochs=25,
         seed=config.seed,
     )
-    if wet_dataset is not None and dry_dataset is not None:
+    if pre_cfg.suppression_mode == "epo" and wet_dataset is not None and dry_dataset is not None:
         chemo = ChemometricPipeline(pre_cfg).fit_from_datasets(wet_dataset, dry_dataset)
     else:
         chemo = _fit_fold_chemometrics(t_cfg, dataset.records)
@@ -244,11 +282,9 @@ def _build_in_memory_analyzer(
             )
         else:
             y_fit = y_all
-        try:
-            model.fit(fused.X_fused, y_fit, groups=groups)  # type: ignore[call-arg]
-        except TypeError:
-            model.fit(fused.X_fused, y_fit)
+        fit_with_optional_groups(model, fused.X_fused, y_fit, groups)
 
+    # Intervals are calibrated only on out-of-fold errors; training residuals would make them far too narrow.
     conformal = None
     if benchmark is not None and chosen_key in benchmark.entries:
         entry = benchmark.entries[chosen_key]
@@ -258,19 +294,6 @@ def _build_in_memory_analyzer(
                 entry.oof_predictions,
                 pred_std_cal=entry.oof_uncertainties,
             )
-    if conformal is None and len(dataset.records) >= 5:
-        preds, stds = model.predict_distribution(fused.X_fused)
-        preds_1d = np.asarray(preds, dtype=float)
-        stds_1d = np.asarray(stds, dtype=float)
-        if preds_1d.ndim == 2:
-            preds_1d = preds_1d[:, 0]
-        if stds_1d.ndim == 2:
-            stds_1d = stds_1d[:, 0]
-        conformal = ConformalUncertaintyCalibrator(ConformalConfig()).fit(
-            y_all,
-            preds_1d.reshape(-1),
-            pred_std_cal=stds_1d.reshape(-1),
-        )
 
     ood = OutOfDomainDetector(OODConfig()).fit(fused.X_fused, measurements=dataset.records)
     inst_prof = fusion.instrument_profile or dataset.instrument_profile or get_builtin_profile(dataset.records[0].instrument_profile_id)
@@ -343,18 +366,15 @@ def _extract_predictions_from_batch(
         if rep is None:
             continue
         cm = rep.carbon_metrics
-        val = cm.get(target_name) if cm.get(target_name) is not None else cm.get("soc_pct")
-        sd = (
-            cm.get(std_key)
-            if cm.get(std_key) is not None
-            else (cm.get(f"{target_name}_std") if cm.get(f"{target_name}_std") is not None else cm.get("soc_std_pct"))
-        )
+        # A target the model does not predict stays NaN; another carbon fraction must never stand in for it.
+        val = cm.get(target_name)
+        sd = cm.get(std_key)
         ci = cm.get("confidence_interval") or {}
         if val is not None:
             y_pred[i] = float(val)
         if sd is not None:
             pred_std[i] = float(sd)
-        if "lower_pct" in ci and "upper_pct" in ci:
+        if val is not None and ci.get("target") == target_name and "lower_pct" in ci and "upper_pct" in ci:
             ci_lo[i] = float(ci["lower_pct"])
             ci_hi[i] = float(ci["upper_pct"])
         elif val is not None and sd is not None:
@@ -416,12 +436,22 @@ def generate_full_visualization_suite(
             max_spectra_overlay=cfg.max_spectra_overlay,
         )
 
+    skipped: list[str] = []
+    analyzer_supplied = analyzer is not None
+    artifact_pre_cfg: PreprocessConfig | None = None
+    if analyzer is not None:
+        # Evaluate the supplied model with its own preprocessing, and include it in the comparison.
+        artifact_pre_cfg = analyzer._artifact.chemometric_pipeline.config
+        if analyzer._artifact.model.model_name not in ("plsr", "kernel_ridge_rbf"):
+            eff_cfg = replace(eff_cfg, include_optional_models=True)
     if benchmark is None:
         benchmark = _run_benchmark_if_feasible(
             dataset,
             config=eff_cfg,
             wet_dataset=wet_dataset,
             dry_dataset=dry_dataset,
+            preprocess_config=artifact_pre_cfg,
+            skipped=skipped,
         )
 
     if analyzer is None:
@@ -458,19 +488,23 @@ def generate_full_visualization_suite(
         cfg.target_name,
     )
 
-    # Prefer OOF predictions for parity / conformal calibration curves if available and aligned
+    # Errors may only be shown for predictions the model did not see during training:
+    # out-of-fold predictions for training data, or direct predictions for genuinely external data.
     active_model_name = loaded.model.model_name
-    best_entry = None
-    if benchmark is not None and active_model_name in benchmark.entries:
-        best_entry = benchmark.entries[active_model_name]
-    elif benchmark is not None and benchmark.evidence_ranking:
-        best_entry = benchmark.entries[benchmark.evidence_ranking[0]]
-    if (
+    best_entry = benchmark.entries.get(active_model_name) if benchmark is not None else None
+    seen_in_training = not analyzer_supplied or _overlaps_training_data(loaded, dataset, fused.X_fused)
+    y_eval_pred, y_eval_std, ci_lo_eval, ci_hi_eval = y_pred, pred_std, ci_lo, ci_hi
+    if not np.any(np.isfinite(y_pred)):
+        evaluation_basis = "unavailable"
+        best_entry = None
+    elif not seen_in_training:
+        evaluation_basis = "external"
+    elif (
         best_entry is not None
         and best_entry.oof_predictions.size == len(dataset.records)
         and np.all(np.isfinite(y_true))
-        and artifact_path is None
     ):
+        evaluation_basis = "oof"
         y_eval_pred = best_entry.oof_predictions
         y_eval_std = best_entry.oof_uncertainties
         if loaded.conformal_calibrator is not None:
@@ -480,10 +514,9 @@ def generate_full_visualization_suite(
             ci_lo_eval = np.maximum(0.0, y_eval_pred - 1.645 * y_eval_std)
             ci_hi_eval = y_eval_pred + 1.645 * y_eval_std
     else:
-        y_eval_pred = y_pred
-        y_eval_std = pred_std
-        ci_lo_eval = ci_lo
-        ci_hi_eval = ci_hi
+        evaluation_basis = "in_sample"
+        ci_lo_eval = np.full_like(y_pred, np.nan)
+        ci_hi_eval = np.full_like(y_pred, np.nan)
 
     ctx = ModelPlotContext(
         target_name=cfg.target_name,
@@ -499,16 +532,20 @@ def generate_full_visualization_suite(
         fused_features=fused.X_fused,
         ood_batch=ood_batch,
         conformal_calibrator=loaded.conformal_calibrator,
+        evaluation_basis=evaluation_basis,
     )
 
     xai_report: XAIExplanationReport | None = None
     try:
         xai_report = analyzer.explain(dataset.records)
-    except Exception:
-        xai_report = None
+    except STDSError as exc:
+        skipped.append(f"xai: {exc}")
+        warnings.warn(f"XAI explanation could not be computed: {exc}", UserWarning, stacklevel=2)
 
-    spatial_target = np.where(np.isfinite(y_true), y_true, y_pred)
-    spatial_bundle = compute_spatial_kriging_bundle(arrays, spatial_target, grid_size=24)
+    spatial_target, spatial_source = select_display_values(y_true, y_pred, cfg.lang)
+    spatial_bundle = compute_spatial_kriging_bundle(
+        arrays, spatial_target, grid_size=24, value_source=spatial_source
+    )
 
     all_plots: list[PlotArtifactRecord] = []
     # Plots 01 - 07 (Spectral, Chemometrics, EPO, 3D Spectral, QC, EIS/Covariates)
@@ -637,6 +674,8 @@ def generate_full_visualization_suite(
         interactive_3d_html=tuple(interactive_3d),
         pdf_report_path=pdf_report_path,
         lang=eff_lang,
+        evaluation_basis=evaluation_basis,
+        skipped_steps=tuple(skipped),
     )
-    manifest_path.write_text(json.dumps(report.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
+    manifest_path.write_text(json.dumps(report.to_dict(), indent=2, ensure_ascii=False, allow_nan=False), encoding="utf-8")
     return report

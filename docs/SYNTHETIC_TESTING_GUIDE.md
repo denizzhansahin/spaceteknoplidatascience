@@ -128,7 +128,7 @@ PYTHONPATH=. /opt/anaconda3/bin/python -m st_ds.cli evaluate \
 ```
 Çıktıdaki `summary_table` bölümünde `plsr`, `kernel_ridge_rbf`, `random_forest`, `local_plsr_mbl` ve `st_soil_hybrid_net` OOF RMSE/MAE/R²/RPIQ sıralamasını görürsünüz.
 
-### Adım 4 — Model Eğitimi ve İmzalı Artifact Bundle Oluşturma
+### Adım 4 — Model Eğitimi ve Özet Doğrulamalı Artifact Bundle Oluşturma
 
 ```bash
 PYTHONPATH=. /opt/anaconda3/bin/python -m st_ds.cli train \
@@ -140,7 +140,7 @@ PYTHONPATH=. /opt/anaconda3/bin/python -m st_ds.cli train \
   --hybrid-epochs 12 \
   --artifact-id synth_visnir_demo_v1
 ```
-Bu komut `artifact_bundle/` içinde `.safetensors` ağırlıkları, JSON preprocessing/fusion/conformal/OOD durumları ve SHA-256 imzalı `manifest.json` üretir (**sıfır pickle**).
+Bu komut `artifact_bundle/` içinde `.safetensors` ağırlıkları, JSON preprocessing/fusion/conformal/OOD durumları ve SHA-256 özetli `manifest.json` üretir (**sıfır pickle**).
 
 ### Adım 5 — Artifact Denetimi ve Hiç Görülmemiş Holdout Verisiyle Çıkarım
 
